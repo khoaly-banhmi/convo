@@ -347,6 +347,8 @@ def test_outgoing_mail_is_7bit_clean_and_dated(monkeypatch):
         def send_message(self, msg): sent["raw"] = msg.as_bytes(); sent["msg"] = msg
 
     monkeypatch.setattr(smtplib, "SMTP_SSL", FakeSMTP)
+    monkeypatch.delenv("CF_ACCOUNT_ID", raising=False)
+    monkeypatch.delenv("CF_API_TOKEN", raising=False)
     for k, v in {"BOT_EMAIL": "bot@gmail.com", "BOT_APP_PASSWORD": "x", "MY_EMAIL": "me@gmail.com"}.items():
         monkeypatch.setenv(k, v)
     mail_io.send_mail("Daily prompt", "TED Talks Daily  ·  month’s café", "<p>month’s · café</p>")
@@ -360,3 +362,74 @@ def test_outgoing_mail_is_7bit_clean_and_dated(monkeypatch):
 def test_new_message_id_domain_still_tags_replies():
     m = make_reply("x", subject="Weekend notes", in_reply_to="<digest.2026-11-29.AI.0a1b2c3d@khoaly.xyz>")
     assert publish.digest_tags(m) == (True, ["AI"])
+
+
+# --- Cloudflare sending -----------------------------------------------------------
+
+class FakeResp:
+    def __init__(self, code, body):
+        self.status_code, self._body = code, body
+
+    def json(self):
+        return self._body
+
+
+OK = {"success": True, "errors": [], "result": {"message_id": "<cf@khoaly.xyz>", "delivered": ["me@gmail.com"],
+                                                  "permanent_bounces": [], "queued": []}}
+
+
+@pytest.fixture
+def cf_env(monkeypatch):
+    for k, v in {"BOT_EMAIL": "khoaly.convo@gmail.com", "BOT_APP_PASSWORD": "x", "MY_EMAIL": "me@gmail.com",
+                 "SENDER_EMAIL": "convo@khoaly.xyz", "CF_ACCOUNT_ID": "acc123", "CF_API_TOKEN": "tok"}.items():
+        monkeypatch.setenv(k, v)
+
+
+def test_cloudflare_payload(monkeypatch, cf_env):
+    from lib import mail_io
+    calls = []
+    monkeypatch.setattr(mail_io.requests, "post", lambda url, **kw: calls.append((url, kw)) or FakeResp(200, OK))
+    mid = mail_io.send_mail("Posted: x", "text", "<p>html</p>", msg_id="<ignored@khoaly.xyz>", in_reply_to="<r@gmail.com>")
+    url, kw = calls[0]
+    body = kw["json"]
+    assert url == "https://api.cloudflare.com/client/v4/accounts/acc123/email/sending/send"
+    assert kw["headers"]["Authorization"] == "Bearer tok"
+    assert body["from"] == {"address": "convo@khoaly.xyz", "name": "KhoaLy.Convo"}
+    assert body["to"] == "me@gmail.com" and body["reply_to"] == "khoaly.convo@gmail.com"
+    assert body["headers"] == {"In-Reply-To": "<r@gmail.com>", "References": "<r@gmail.com>"}
+    # Cloudflare rejects platform-controlled headers, so none may be sent.
+    assert not {"Date", "Message-ID", "MIME-Version"} & set(body.get("headers", {}))
+    assert mid == "<cf@khoaly.xyz>"
+
+
+def test_cloudflare_retries_plain_from_on_schema_error(monkeypatch, cf_env):
+    from lib import mail_io
+    replies = [FakeResp(400, {"success": False, "errors": [{"code": 10001}]}), FakeResp(200, OK)]
+    sent = []
+    monkeypatch.setattr(mail_io.requests, "post", lambda url, **kw: sent.append(dict(kw["json"])) or replies.pop(0))
+    mail_io.send_mail("s", "t")
+    assert sent[1]["from"] == "convo@khoaly.xyz"
+
+
+def test_cloudflare_failure_falls_back_to_gmail(monkeypatch, cf_env):
+    from lib import mail_io
+    import smtplib
+    used = {}
+
+    class FakeSMTP:
+        def __init__(self, *a, **k): used["gmail"] = True
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+        def login(self, *a): pass
+        def send_message(self, msg): pass
+
+    monkeypatch.setattr(mail_io.requests, "post", lambda url, **kw: FakeResp(429, {"success": False, "errors": [{"code": 10004}]}))
+    monkeypatch.setattr(smtplib, "SMTP_SSL", FakeSMTP)
+    mail_io.send_mail("s", "t")
+    assert used.get("gmail")
+
+
+def test_reply_to_cloudflare_digest_is_tagged_by_subject():
+    """Cloudflare sets its own Message-ID, so replies are tagged from the subject line."""
+    m = make_reply("x", subject="Re: Daily prompt, Sun 29 Nov: #vietnam", in_reply_to="<abc@cloudflare.net>")
+    assert publish.digest_tags(m) == (True, ["vietnam"])

@@ -329,3 +329,28 @@ def test_button_text_stays_light_in_gmail():
     assert f'<span class="button-label" style="color:{t.PAPER};' in html
     assert "u + #body a" not in html and "#MessageViewBody a" not in html
     assert f"a {{ color:{t.INK} !important" not in html
+
+
+def test_outgoing_mail_is_7bit_clean_and_dated(monkeypatch):
+    """A digest bounced with 550 5.7.30 (DKIM did not pass). Outgoing mail must have a
+    Date header and an all-ASCII, short-line body so nothing is re-encoded after signing."""
+    import smtplib
+    from lib import mail_io
+    sent = {}
+
+    class FakeSMTP:
+        def __init__(self, *a, **k): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+        def login(self, *a): pass
+        def send_message(self, msg): sent["raw"] = msg.as_bytes(); sent["msg"] = msg
+
+    monkeypatch.setattr(smtplib, "SMTP_SSL", FakeSMTP)
+    for k, v in {"BOT_EMAIL": "bot@gmail.com", "BOT_APP_PASSWORD": "x", "MY_EMAIL": "me@gmail.com"}.items():
+        monkeypatch.setenv(k, v)
+    mail_io.send_mail("Daily prompt", "TED Talks Daily  ·  month’s café", "<p>month’s · café</p>")
+    raw = sent["raw"]
+    assert sent["msg"]["Date"]
+    assert all(b < 128 for b in raw)                                   # 7-bit clean
+    assert max(len(line) for line in raw.split(b"\n")) <= 78 + 2
+    assert [p["Content-Transfer-Encoding"] for p in sent["msg"].iter_parts()] == ["quoted-printable"] * 2

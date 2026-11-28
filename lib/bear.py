@@ -1,17 +1,20 @@
-"""Minimal Bear Blog client.
+"""Client for Bear Blog's official API (docs.bearblog.dev/api, launched November 2026).
 
-Bear Blog has no official API. This sends the same requests the dashboard
-editor sends (read from Bear's open-source code, github.com/HermanMartinus/bearblog):
-  login         POST /accounts/login/                       (django-allauth: login, password)
-  upload photo  POST /<subdomain>/dashboard/upload-image/   -> {"urls": [...]}
-  new post      POST /<subdomain>/dashboard/posts/new/      header_content, body_content, publish
-If Bear changes its dashboard, these may break; the script then emails you the error.
+Base URL:  https://bearblog.dev/<subdomain>/api/v1/
+Auth:      Authorization: Bearer <API key>   (Dashboard -> Settings -> API; upgraded blogs only)
+Used here: POST media/  (multipart "file")  -> {"url": ...}
+           POST post/   (JSON)              -> {"uid", "url", ...}
+Limits:    60 requests/minute, 100 uploads/day. Errors are JSON: {"error": "message"},
+           and a failed request saves nothing.
+
+The bot used to log in through the dashboard like a browser. Bear's dashboard is now
+behind a Cloudflare bot check that blocks servers such as GitHub's; the API is not.
 """
-import re
+import time
 
 import requests
 
-from config import BEAR_BASE, BEAR_SUBDOMAIN, SITE_URL, TIMEZONE
+from config import BEAR_BASE, BEAR_SUBDOMAIN
 
 UA = "khoa-blog-bot/1.0 (+https://khoaly.xyz)"
 
@@ -21,67 +24,38 @@ class BearError(RuntimeError):
 
 
 class Bear:
-    def __init__(self):
+    def __init__(self, api_key: str):
+        self.base = f"{BEAR_BASE}/{BEAR_SUBDOMAIN}/api/v1/"
         self.s = requests.Session()
-        self.s.headers["User-Agent"] = UA
-        # Bear reads this cookie to interpret published_date in your local time.
-        self.s.cookies.set("timezone", TIMEZONE, domain="bearblog.dev")
+        self.s.headers.update({"Authorization": f"Bearer {api_key}", "User-Agent": UA})
 
-    def _csrf(self, html: str) -> str:
-        m = re.search(r'name="csrfmiddlewaretoken"\s+value="([^"]+)"', html)
-        if not m:
-            raise BearError("Could not find a CSRF token; Bear's page layout may have changed.")
-        return m.group(1)
-
-    def _post(self, path, **kw):
-        url = BEAR_BASE + path
-        headers = kw.pop("headers", {})
-        headers["Referer"] = url
-        return self.s.post(url, headers=headers, timeout=60, **kw)
-
-    def login(self, email: str, password: str) -> None:
-        page = self.s.get(f"{BEAR_BASE}/accounts/login/", timeout=30)
-        token = self._csrf(page.text)
-        r = self._post("/accounts/login/", data={
-            "csrfmiddlewaretoken": token, "login": email, "password": password, "remember": "on"})
-        check = self.s.get(f"{BEAR_BASE}/{BEAR_SUBDOMAIN}/dashboard/", timeout=30)
-        if check.status_code != 200 or "/accounts/login" in check.url:
-            hint = " (Bear may now require a captcha)" if "captcha" in r.text.lower() else ""
-            raise BearError(f"Bear login failed{hint}. Check BEAR_EMAIL / BEAR_PASSWORD.")
-
-    def _editor_token(self) -> str:
-        page = self.s.get(f"{BEAR_BASE}/{BEAR_SUBDOMAIN}/dashboard/posts/new/", timeout=30)
-        if page.status_code != 200 or "/accounts/login" in page.url:
-            raise BearError("Not logged in to Bear.")
-        return self._csrf(page.text)
+    def _request(self, method: str, path: str, **kw) -> dict:
+        for attempt in range(2):
+            r = self.s.request(method, self.base + path, timeout=60, **kw)
+            if r.status_code == 429 and attempt == 0:      # rate limited: wait as told, retry once
+                time.sleep(min(int(r.headers.get("Retry-After", "5") or 5), 60))
+                continue
+            break
+        try:
+            body = r.json()
+        except ValueError:
+            body = {}
+        if r.status_code >= 400:
+            hint = {401: " Check the BEAR_API_KEY secret.",
+                    403: " The Bear API needs an upgraded blog."}.get(r.status_code, "")
+            raise BearError(f"Bear API {r.status_code}: {body.get('error', 'no details')}.{hint}")
+        return body
 
     def upload(self, filename: str, data: bytes) -> str:
-        token = self._editor_token()
-        r = self._post(f"/{BEAR_SUBDOMAIN}/dashboard/upload-image/",
-                       headers={"X-CSRFToken": token},
-                       files={"file": (filename, data, "image/jpeg")})
-        try:
-            payload = r.json()
-        except ValueError:
-            raise BearError(f"Photo upload failed (HTTP {r.status_code}).")
-        if r.status_code != 200 or not payload.get("urls"):
-            raise BearError(f"Photo upload failed: {payload.get('error', r.status_code)}")
-        return payload["urls"][0]
+        """Upload one photo; Bear resizes it to 1200 px and converts it to WebP."""
+        body = self._request("POST", "media/", files={"file": (filename, data, "image/jpeg")})
+        if not body.get("url"):
+            raise BearError("Bear accepted the photo but returned no URL.")
+        return body["url"]
 
-    def create_post(self, header: str, body: str, publish: bool = True) -> str:
-        """Create the post; return its public URL as Bear actually saved it."""
-        token = self._editor_token()
-        r = self._post(f"/{BEAR_SUBDOMAIN}/dashboard/posts/new/", data={
-            "csrfmiddlewaretoken": token,
-            "header_content": header,
-            "body_content": body,
-            "publish": "true" if publish else "false",
-        }, allow_redirects=True)
-        m = re.search(r'<p class="message error">(.*?)</p>', r.text, re.S)
-        errors = [re.sub(r"<[^>]+>", " ", m.group(1)).strip()] if m else []
-        if "/dashboard/posts/new/" in r.url or errors:
-            raise BearError("Bear did not save the post. " + (errors[0].strip() if errors else ""))
-        slug = re.search(r"<b>link:</b>\s*([^<\s]+)", r.text)
-        if not slug:
-            raise BearError("Post saved, but its link could not be read from the editor page.")
-        return f"{SITE_URL}/{slug.group(1)}/"
+    def create_post(self, fields: dict) -> str:
+        """Create a post from API fields; return the public URL Bear reports."""
+        body = self._request("POST", "post/", json=fields)
+        if not body.get("url"):
+            raise BearError("Bear saved the post but returned no URL.")
+        return body["url"]

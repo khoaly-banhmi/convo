@@ -23,7 +23,7 @@ import re
 import unicodedata
 from dataclasses import dataclass, field
 
-HEADER_KEYS = {"title", "tags", "link", "meta_description", "lang"}
+HEADER_KEYS = {"title", "tags", "link", "meta_description", "lang"}   # Bear API field names
 MARKER_RE = re.compile(r"\[photo(?::\s*([^\]]*))?\]", re.IGNORECASE)
 REPLY_CUT_PATTERNS = [
     re.compile(r"^-{2,}\s*Reply above this line\s*-{2,}\s*$", re.I | re.M),
@@ -220,14 +220,20 @@ def render_body(draft: Draft, urls: list[str]) -> str:
     return re.sub(r"\n{3,}", "\n\n", body).strip() + "\n"
 
 
-def render_header(draft: Draft, published_date: str) -> str:
-    """Bear splits the header on CRLF, so lines must be joined with \\r\\n."""
-    lines = [f"title: {draft.title}", f"link: {draft.link}", f"published_date: {published_date}"]
-    if draft.tags:
-        lines.append("tags: " + ", ".join(draft.tags))
-    for key, value in draft.extra_header.items():
-        lines.append(f"{key}: {value}")
-    return "\r\n".join(lines)
+def post_fields(draft: Draft, body: str, published_date: str, publish: bool = True) -> dict:
+    """Fields for Bear's API (POST post/). published_date is ISO 8601 with a timezone."""
+    fields = {
+        "title": draft.title[:200],          # Bear's limit
+        "content": body,
+        "slug": draft.link,
+        "publish": publish,
+        "published_date": published_date,
+        "tags": draft.tags,
+    }
+    for key, value in draft.extra_header.items():   # meta_description, lang
+        if value:
+            fields[key] = value
+    return fields
 
 
 def match_photos(draft: Draft, n_attachments: int) -> None:

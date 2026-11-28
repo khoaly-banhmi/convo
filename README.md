@@ -68,8 +68,7 @@ Your words are not edited. The only changes are formatting: quoted text and "Sen
 | `SENDER_EMAIL` | the address the bot sends from, on your domain: `convo@khoaly.xyz` |
 | `CF_ACCOUNT_ID` | your Cloudflare account ID (section 3 below) |
 | `CF_API_TOKEN` | a Cloudflare API token with **Email Sending: Edit** (section 3 below) |
-| `BEAR_EMAIL` | your Bear Blog login email |
-| `BEAR_PASSWORD` | your Bear Blog password |
+| `BEAR_API_KEY` | a Bear API key: Bear dashboard → **Settings → API** → generate. Works for one blog; revoke it there anytime. |
 
 3. **Settings → Actions → General → Workflow permissions**: choose "Read and write permissions" (the digest saves `state.json`).
 
@@ -94,7 +93,7 @@ Emails then come from `KhoaLy.Convo <convo@khoaly.xyz>`, with Reply-To set to th
 
 ## Things to know
 
-- **Bear Blog has no official API.** The bot sends the same requests as the dashboard editor (taken from Bear's open-source code). If Bear changes its dashboard or adds a captcha to login, posting will stop and you will get a "Not posted" email explaining why. Your post text is in that thread, so nothing is lost.
+- **Publishing uses Bear's official API** ([docs.bearblog.dev/api](https://docs.bearblog.dev/api/), launched November 2026, upgraded blogs only). Bear's dashboard login is behind a Cloudflare bot check that blocks servers like GitHub's; the API is not. Limits: 60 requests a minute and 100 photo uploads a day. If a post fails, you get a "Not posted" email with the reason, and your text stays in that thread, so nothing is lost.
 - **Don't read new mail in the bot inbox.** The bot processes unread mail; opening a reply there first marks it read and it will be skipped.
 - **Run logs are public** in a public repo. The scripts log only "ok / skipped / error" with no subjects, addresses or post text; details go to your email. GitHub also hides any secret value that appears in a log.
 - **Cloudflare's daily limit:** new Cloudflare accounts start with a conservative daily sending quota that grows over time. One digest plus a few confirmations a day is well within it.

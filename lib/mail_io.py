@@ -29,10 +29,15 @@ SENDER_NAME = "KhoaLy.Convo"
 SMTP_HOST = "smtp.gmail.com"
 
 
+class ConfigError(RuntimeError):
+    """A required GitHub secret is missing. A normal Exception (not SystemExit), so the
+    publish loop can catch it and email a "Not posted" message instead of dying silently."""
+
+
 def env(name: str) -> str:
     value = os.environ.get(name, "").strip()
     if not value:
-        raise SystemExit(f"Missing required environment variable: {name}")
+        raise ConfigError(f"The GitHub secret {name} is not set (repo Settings -> Secrets -> Actions).")
     return value
 
 

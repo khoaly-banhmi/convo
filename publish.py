@@ -11,7 +11,7 @@ from config import TIMEZONE
 from lib import images
 from lib.bear import Bear, BearError
 from lib.compose import (ComposeError, decode_flowed, match_photos, parse_reply,
-                         render_body, render_header)
+                         post_fields, render_body)
 from lib.mail_io import Inbox, env, send_mail, sender_is_trusted
 
 # Accepts the current domain and the one used by digests sent before Nov 29, 2026.
@@ -59,9 +59,9 @@ def handle(msg, bear: Bear) -> str:
     for n, (_, data) in enumerate(photos, 1):
         urls.append(bear.upload(f"{draft.link}-{n}.jpg", images.prepare(data)))
 
-    now = datetime.now(ZoneInfo(TIMEZONE)).strftime("%Y-%m-%d %H:%M")
+    now = datetime.now(ZoneInfo(TIMEZONE)).isoformat(timespec="seconds")
     live = os.environ.get("DRAFT_ONLY", "").lower() not in ("1", "true")
-    url = bear.create_post(render_header(draft, now), render_body(draft, urls), publish=live)
+    url = bear.create_post(post_fields(draft, render_body(draft, urls), now, publish=live))
 
     lines = [f"{'Published' if live else 'Saved as DRAFT (test mode)'}: {url}", "", f"Title: {draft.title}",
              f"Tags: {', '.join(draft.tags) or '(none)'}", f"Photos: {len(urls)}"]
@@ -85,8 +85,7 @@ def main():
                 continue
             try:
                 if bear is None:
-                    bear = Bear()
-                    bear.login(env("BEAR_EMAIL"), env("BEAR_PASSWORD"))
+                    bear = Bear(env("BEAR_API_KEY"))
                 report = handle(msg, bear)
                 inbox.mark_seen(uid, flagged=True)
                 send_mail(f"Posted: {subject}", report, in_reply_to=msg.get("Message-ID"))

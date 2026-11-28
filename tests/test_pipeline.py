@@ -1,6 +1,7 @@
 """Offline tests: email parsing, polaroid HTML, photo cleaning, sender checks, and a
 full reply -> post run against a fake Bear server. Run:  python -m pytest -q"""
 import io
+import re
 import json
 import threading
 from email.message import EmailMessage
@@ -126,11 +127,12 @@ def test_too_few_photos_is_error_and_extra_photos_go_last():
     assert [len(g) for g in d.photo_groups] == [1, 2] and d.warnings
 
 
-def test_header_uses_crlf_for_bear():
-    d = compose.parse_reply("title: T\ntags: a, b\n\nbody")
-    assert compose.render_header(d, "2026-11-25 08:00") == \
-        "title: T\r\nlink: t\r\npublished_date: 2026-11-25 08:00\r\ntags: a, b"
-
+def test_post_fields_for_bear_api():
+    d = compose.parse_reply("title: T\ntags: a, b\nmeta_description: Short summary\n\nbody")
+    f = compose.post_fields(d, "body\n", "2026-11-25T08:00:00-06:00", publish=True)
+    assert f == {"title": "T", "content": "body\n", "slug": "t", "publish": True,
+                 "published_date": "2026-11-25T08:00:00-06:00", "tags": ["a", "b"],
+                 "meta_description": "Short summary"}
 
 def test_format_flowed_is_joined():
     assert compose.decode_flowed("one long \nline\n\nnext") == "one long line\n\nnext"
@@ -178,68 +180,67 @@ def test_digest_tag_recovered_from_message_id_and_subject():
 
 # --- end to end against a fake Bear --------------------------------------------------------
 
-class FakeBear(BaseHTTPRequestHandler):
-    posts, uploads = [], []
+class FakeBearAPI(BaseHTTPRequestHandler):
+    """Mimics docs.bearblog.dev/api: Bearer key, POST media/ (multipart) and POST post/ (JSON)."""
+    posts, uploads, auth = [], [], []
 
     def log_message(self, *a):
         pass
 
-    def _send(self, code, body, ctype="text/html", headers=None):
+    def _json(self, code, obj):
+        body = json.dumps(obj).encode()
         self.send_response(code)
-        self.send_header("Content-Type", ctype)
-        for k, v in (headers or {}).items():
-            self.send_header(k, v)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(body.encode())
-
-    def do_GET(self):
-        if self.path.startswith("/khoa/dashboard/posts/abc/"):
-            post = FakeBear.posts[-1]
-            slug = [l for l in post["header_content"].split("\r\n") if l.startswith("link:")][0][5:].strip()
-            return self._send(200, f"<b>link:</b> {slug}<br>")
-        self._send(200, '<input type="hidden" name="csrfmiddlewaretoken" value="tok123">',
-                   headers={"Set-Cookie": "sessionid=s; Path=/"})
+        self.wfile.write(body)
 
     def do_POST(self):
-        length = int(self.headers["Content-Length"])
-        raw = self.rfile.read(length)
-        if self.path == "/accounts/login/":
-            return self._send(302, "", headers={"Location": "/dashboard/"})
-        if self.path == "/khoa/dashboard/upload-image/":
-            assert self.headers["X-CSRFToken"] == "tok123"
-            FakeBear.uploads.append(raw)
-            n = len(FakeBear.uploads)
-            return self._send(200, json.dumps({"urls": [f"https://cdn.test/khoa/p{n}.webp"]}), "application/json")
-        if self.path == "/khoa/dashboard/posts/new/":
-            from urllib.parse import parse_qs
-            form = {k: v[0] for k, v in parse_qs(raw.decode()).items()}
-            FakeBear.posts.append(form)
-            return self._send(302, "", headers={"Location": "/khoa/dashboard/posts/abc/"})
+        raw = self.rfile.read(int(self.headers["Content-Length"]))
+        FakeBearAPI.auth.append(self.headers.get("Authorization"))
+        if self.headers.get("Authorization") != "Bearer good-key":
+            return self._json(401, {"error": "Unauthorized"})
+        if self.path == "/khoa/api/v1/media/":
+            assert self.headers["Content-Type"].startswith("multipart/form-data")
+            assert b'name="file"' in raw
+            FakeBearAPI.uploads.append(raw)
+            n = len(FakeBearAPI.uploads)
+            return self._json(200, {"id": n, "url": f"https://cdn.test/khoa/p{n}.webp", "name": f"p{n}.webp"})
+        if self.path == "/khoa/api/v1/post/":
+            fields = json.loads(raw)
+            FakeBearAPI.posts.append(fields)
+            return self._json(200, {"uid": "abc", "url": f"https://khoaly.xyz/{fields['slug']}/", **fields})
+        self._json(404, {"error": "Not found"})
 
 
-def test_full_reply_becomes_post(monkeypatch):
-    server = HTTPServer(("127.0.0.1", 0), FakeBear)
+@pytest.fixture
+def fake_api(monkeypatch):
+    server = HTTPServer(("127.0.0.1", 0), FakeBearAPI)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     monkeypatch.setattr(bear_mod, "BEAR_BASE", f"http://127.0.0.1:{server.server_port}")
-
-    photos = [(f"IMG_{i}.jpg", jpeg_with_gps()) for i in range(3)]
-    msg = make_reply(QUOTED, photos)
-    b = bear_mod.Bear()
-    b.login("e", "p")
-    report = publish.handle(msg, b)
+    yield
     server.shutdown()
 
-    post = FakeBear.posts[-1]
-    assert post["publish"] == "true"
-    assert "title: Why coffee grounds clump" in post["header_content"]
-    assert "tags: today-I-learned, coffee" in post["header_content"]
-    body = post["body_content"]
+
+def test_full_reply_becomes_post(fake_api):
+    photos = [(f"IMG_{i}.jpg", jpeg_with_gps()) for i in range(3)]
+    report = publish.handle(make_reply(QUOTED, photos), bear_mod.Bear("good-key"))
+
+    post = FakeBearAPI.posts[-1]
+    assert post["publish"] is True and post["title"] == "Why coffee grounds clump"
+    assert post["tags"] == ["today-I-learned", "coffee"] and post["slug"] == "why-coffee-grounds-clump"
+    assert re.match(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d$", post["published_date"])
+    body = post["content"]
     assert body.count('<section class="tiny-photos">') == 2
     assert body.index("p1.webp") < body.index("p2.webp") < body.index("p3.webp")
     assert "<span>Wet grounds</span>" in body and "Sent from my iPhone" not in body
-    assert all(b"GPS" not in u and b"Apple" not in u for u in FakeBear.uploads)
+    assert all(b"GPS" not in u and b"Apple" not in u for u in FakeBearAPI.uploads)
     assert report.startswith("Published: https://khoaly.xyz/why-coffee-grounds-clump/")
-    print("\n----- body sent to Bear -----\n" + body)
+
+
+def test_bad_api_key_gives_clear_error(fake_api):
+    with pytest.raises(bear_mod.BearError, match="BEAR_API_KEY"):
+        publish.handle(make_reply("title: T\n\nbody"), bear_mod.Bear("wrong"))
 
 
 # --- digest ------------------------------------------------------------------------------
@@ -433,3 +434,12 @@ def test_reply_to_cloudflare_digest_is_tagged_by_subject():
     """Cloudflare sets its own Message-ID, so replies are tagged from the subject line."""
     m = make_reply("x", subject="Re: Daily prompt, Sun 29 Nov: #vietnam", in_reply_to="<abc@cloudflare.net>")
     assert publish.digest_tags(m) == (True, ["vietnam"])
+
+
+def test_missing_secret_is_a_catchable_error(monkeypatch):
+    """A deleted secret crashed publish.py with SystemExit and no email; it must be an Exception."""
+    from lib import mail_io
+    monkeypatch.delenv("BEAR_API_KEY", raising=False)
+    with pytest.raises(Exception, match="BEAR_API_KEY is not set"):
+        mail_io.env("BEAR_API_KEY")
+    assert issubclass(mail_io.ConfigError, Exception)

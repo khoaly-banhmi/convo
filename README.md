@@ -30,6 +30,7 @@ More text.
 - **title:** is required on a reply. (On a brand-new email to the bot, the subject is the title.)
 - **tags:** is optional. Without it, the post gets the tag of the prompt you replied to.
 - **link:** is optional (custom URL slug). Otherwise it is made from the title.
+- **discoverable:** posts are listed on Bear's Discover feed by default. Add `discoverable: false` to keep one post off it.
 - **Photos:** attach them, and put one `[photo: caption]` marker per photo, each on its own line, where it should appear. Photos fill the markers in the order attached. Markers on consecutive lines share one polaroid row; a blank line starts a new row. Use `caption | alt text` when the screen-reader description should differ from the caption.
 - **Pasting photos into the email body also works.** Gmail marks each pasted photo as `[image: image.png]`, and the photo goes in that spot, without a caption. To caption pasted photos, also write one `[photo: caption]` marker per photo: when your markers match the number of photos, they decide placement and captions.
 - Extra photos without markers go at the end, uncaptioned, and the confirmation email warns you. Fewer photos than markers stops the post.
@@ -48,6 +49,8 @@ Every photo is rotated upright, **stripped of all metadata including GPS locatio
 ```
 
 Your words are not edited. The only changes are formatting: quoted text and "Sent from my iPhone" are removed, and bare URLs become links (Bear's markdown does not link them on its own).
+
+After each reply you get a confirmation email in the digest's style: **Published** (with View post and Edit in Bear links, tags, photo count, Discover status and anything worth checking) or **Not published** (with the problem to fix).
 
 Every post ends with your "Reply to this post" block (`POST_FOOTER` in `config.py`), copied from your Bear post template. Bear applies that template only in its own editor, so the bot adds it to posts made through the API.
 

@@ -53,9 +53,13 @@ class Bear:
             raise BearError("Bear accepted the photo but returned no URL.")
         return body["url"]
 
-    def create_post(self, fields: dict) -> str:
-        """Create a post from API fields; return the public URL Bear reports."""
+    def create_post(self, fields: dict) -> dict:
+        """Create a post from API fields; return Bear's response (uid, url, ...)."""
         body = self._request("POST", "post/", json=fields)
         if not body.get("url"):
             raise BearError("Bear saved the post but returned no URL.")
-        return body["url"]
+        return body
+
+    def edit_url(self, uid: str) -> str:
+        """The post's page in Bear's dashboard editor."""
+        return f"{BEAR_BASE}/{BEAR_SUBDOMAIN}/dashboard/posts/{uid}/"

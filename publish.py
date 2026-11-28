@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 from bs4 import BeautifulSoup
 
 from config import POST_FOOTER, TIMEZONE
-from lib import images
+from lib import email_template, images
 from lib.bear import Bear, BearError
 from lib.compose import (ComposeError, decode_flowed, match_photos, parse_reply,
                          post_fields, render_body)
@@ -48,7 +48,8 @@ def digest_tags(msg) -> tuple[bool, list[str]]:
     return (True, [m.group(1)]) if m else (False, [])
 
 
-def handle(msg, bear: Bear) -> str:
+def handle(msg, bear: Bear) -> tuple[str, str]:
+    """Publish one reply. Returns the confirmation email as (plain text, HTML)."""
     is_reply, tags = digest_tags(msg)
     draft = parse_reply(plain_text(msg), subject=str(msg.get("Subject", "")),
                         is_reply_to_digest=is_reply, default_tags=tags)
@@ -59,16 +60,31 @@ def handle(msg, bear: Bear) -> str:
     for n, (_, data) in enumerate(photos, 1):
         urls.append(bear.upload(f"{draft.link}-{n}.jpg", images.prepare(data)))
 
-    now = datetime.now(ZoneInfo(TIMEZONE)).isoformat(timespec="seconds")
+    now = datetime.now(ZoneInfo(TIMEZONE))
     live = os.environ.get("DRAFT_ONLY", "").lower() not in ("1", "true")
-    url = bear.create_post(post_fields(draft, render_body(draft, urls, POST_FOOTER), now, publish=live))
+    post = bear.create_post(post_fields(draft, render_body(draft, urls, POST_FOOTER),
+                                        now.isoformat(timespec="seconds"), publish=live))
+    url, edit_url = post["url"], bear.edit_url(post.get("uid", ""))
 
-    lines = [f"{'Published' if live else 'Saved as DRAFT (test mode)'}: {url}", "", f"Title: {draft.title}",
-             f"Tags: {', '.join(draft.tags) or '(none)'}", f"Photos: {len(urls)}"]
+    status = "Published" if live else "Saved as DRAFT (test mode)"
+    lines = [f"{status}: {url}", f"Edit in Bear: {edit_url}", "", f"Title: {draft.title}",
+             f"Tags: {', '.join(draft.tags) or '(none)'}", f"Photos: {len(urls)}",
+             f"Discover feed: {'listed' if draft.discoverable else 'not listed'}"]
     if draft.warnings:
-        lines += ["", "Warnings:"] + [f"- {w}" for w in draft.warnings]
-    lines += ["", "To fix anything, edit the post in your Bear dashboard."]
-    return "\n".join(lines)
+        lines += ["", "Worth a look:"] + [f"- {w}" for w in draft.warnings]
+    html = email_template.render_published(
+        date_label=f"{now:%a %d %b %Y}", title=draft.title, url=url, edit_url=edit_url,
+        tags=draft.tags, photos=len(urls), discoverable=draft.discoverable,
+        published_at=f"{now:%a %d %b %Y}, {now:%I:%M %p}".replace(", 0", ", "),
+        warnings=draft.warnings, draft=not live)
+    return "\n".join(lines), html
+
+
+def not_posted_email(subject: str, problem: str) -> tuple[str, str]:
+    text = f"Nothing was published.\n\nProblem: {problem}\n\nFix it and send the reply again."
+    html = email_template.render_not_posted(
+        date_label=f"{datetime.now(ZoneInfo(TIMEZONE)):%a %d %b %Y}", reply_subject=subject, problem=problem)
+    return text, html
 
 
 def main():
@@ -86,17 +102,15 @@ def main():
             try:
                 if bear is None:
                     bear = Bear(env("BEAR_API_KEY"))
-                report = handle(msg, bear)
+                text, html = handle(msg, bear)
                 inbox.mark_seen(uid, flagged=True)
-                send_mail(f"Posted: {subject}", report, in_reply_to=msg.get("Message-ID"))
+                send_mail(f"Posted: {subject}", text, html, in_reply_to=msg.get("Message-ID"))
                 print("[ok] one reply processed")
             except Exception as e:  # always tell Khoa; never fail silently
                 known = isinstance(e, (ComposeError, BearError))
                 problem = str(e) if known else f"Unexpected {type(e).__name__}: {e}"
-                send_mail(f"Not posted: {subject}",
-                          f"Nothing was published.\n\nProblem: {problem}\n\n"
-                          "Fix it and send the reply again.",
-                          in_reply_to=msg.get("Message-ID"))
+                text, html = not_posted_email(subject, problem)
+                send_mail(f"Not posted: {subject}", text, html, in_reply_to=msg.get("Message-ID"))
                 print(f"[error] {type(e).__name__} (details emailed)", file=sys.stderr)
     finally:
         inbox.close()

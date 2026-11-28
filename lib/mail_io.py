@@ -10,7 +10,7 @@ import smtplib
 import ssl
 from email.message import EmailMessage
 from email.policy import default as default_policy
-from email.utils import make_msgid, parseaddr
+from email.utils import formatdate, make_msgid, parseaddr
 
 IMAP_HOST = "imap.gmail.com"
 SMTP_HOST = "smtp.gmail.com"
@@ -32,13 +32,16 @@ def send_mail(subject: str, text: str, html: str | None = None, *,
     msg["From"] = f"KhoaLy.Convo <{bot}>"
     msg["To"] = me
     msg["Subject"] = subject
+    msg["Date"] = formatdate(localtime=True)      # required header; never leave it for servers to add
     msg["Message-ID"] = msg_id or make_msgid(domain="khoa-blog-bot")
     if in_reply_to:
         msg["In-Reply-To"] = in_reply_to
         msg["References"] = in_reply_to
-    msg.set_content(text)
+    # Quoted-printable keeps every line 7-bit ASCII and short, so no server along
+    # the way re-encodes the body after Gmail has DKIM-signed it.
+    msg.set_content(text, cte="quoted-printable")
     if html:
-        msg.add_alternative(html, subtype="html")
+        msg.add_alternative(html, subtype="html", cte="quoted-printable")
     with smtplib.SMTP_SSL(SMTP_HOST, 465, context=ssl.create_default_context()) as s:
         s.login(bot, password)
         s.send_message(msg)

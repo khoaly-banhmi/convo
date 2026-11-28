@@ -262,7 +262,8 @@ FAKE = {
                 item("Grist", "Carbon capture in Texas", "g3", "co2 capture"),
                 item("Quanta Magazine", "Dark matter hunt", "q1", "")],
     "bear": [item("Bear Discover", "AI needs a coffee", "b1")],
-    "carnival": [item("IndieWeb Carnival", "", "c1", "This month's prompt is Where you at? Hosted by someone.", order=0)],
+    "carnival": [item("IndieWeb Carnival", "", "c1", "This month's prompt is Where you at? Hosted by someone.", order=0),
+                 item("IndieWeb Carnival", "", "c0", "Last month's prompt.", order=1)],
 }
 
 
@@ -294,7 +295,7 @@ def test_ted_links_are_unique_and_survive_dedup(fake_feeds):
 def test_carnival_title_from_text_and_shown_once(fake_feeds):
     c = digest.choose("carnival", seen=set())
     assert c[0]["title"].startswith("This month's prompt is Where you at?")
-    assert digest.choose("carnival", seen={"c1"}) == []
+    assert digest.choose("carnival", seen={"c1"}) == []        # never falls back to an older theme
 
 
 def test_rotation_two_sections_per_day(fake_feeds):
@@ -354,3 +355,8 @@ def test_outgoing_mail_is_7bit_clean_and_dated(monkeypatch):
     assert all(b < 128 for b in raw)                                   # 7-bit clean
     assert max(len(line) for line in raw.split(b"\n")) <= 78 + 2
     assert [p["Content-Transfer-Encoding"] for p in sent["msg"].iter_parts()] == ["quoted-printable"] * 2
+
+
+def test_new_message_id_domain_still_tags_replies():
+    m = make_reply("x", subject="Weekend notes", in_reply_to="<digest.2026-11-29.AI.0a1b2c3d@khoaly.xyz>")
+    assert publish.digest_tags(m) == (True, ["AI"])

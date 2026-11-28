@@ -33,7 +33,7 @@ def send_mail(subject: str, text: str, html: str | None = None, *,
     msg["To"] = me
     msg["Subject"] = subject
     msg["Date"] = formatdate(localtime=True)      # required header; never leave it for servers to add
-    msg["Message-ID"] = msg_id or make_msgid(domain="khoa-blog-bot")
+    msg["Message-ID"] = msg_id or make_msgid(domain="khoaly.xyz")
     if in_reply_to:
         msg["In-Reply-To"] = in_reply_to
         msg["References"] = in_reply_to

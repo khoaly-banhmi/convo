@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 from bs4 import BeautifulSoup
 
-from config import TIMEZONE
+from config import POST_FOOTER, TIMEZONE
 from lib import images
 from lib.bear import Bear, BearError
 from lib.compose import (ComposeError, decode_flowed, match_photos, parse_reply,
@@ -61,7 +61,7 @@ def handle(msg, bear: Bear) -> str:
 
     now = datetime.now(ZoneInfo(TIMEZONE)).isoformat(timespec="seconds")
     live = os.environ.get("DRAFT_ONLY", "").lower() not in ("1", "true")
-    url = bear.create_post(post_fields(draft, render_body(draft, urls), now, publish=live))
+    url = bear.create_post(post_fields(draft, render_body(draft, urls, POST_FOOTER), now, publish=live))
 
     lines = [f"{'Published' if live else 'Saved as DRAFT (test mode)'}: {url}", "", f"Title: {draft.title}",
              f"Tags: {', '.join(draft.tags) or '(none)'}", f"Photos: {len(urls)}"]

@@ -12,6 +12,13 @@ BEAR_BASE = "https://bearblog.dev"
 BEAR_SUBDOMAIN = "khoa"        # from bearblog.dev/khoa/dashboard/
 SITE_URL = "https://khoaly.xyz"
 
+# Added to the end of every post. Copied from the body of your Bear post template
+# (Bear only applies that template in the dashboard editor, not to API posts).
+# Bear fills in {{ post_title }} when the page is shown.
+POST_FOOTER = """<div class="reply-email">
+  <a href="mailto:hello@khoaly.xyz?subject=Re:%20{{ post_title }}">Reply to this post</a>
+</div>"""
+
 # --- Photos -----------------------------------------------------------------
 # Bear resizes uploads to 1200 px wide and re-encodes to WebP, so we match that
 # width before upload to keep files small (Bear's limit is 10 MB per file).

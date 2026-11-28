@@ -25,6 +25,8 @@ from dataclasses import dataclass, field
 
 HEADER_KEYS = {"title", "tags", "link", "meta_description", "lang"}   # Bear API field names
 MARKER_RE = re.compile(r"\[photo(?::\s*([^\]]*))?\]", re.IGNORECASE)
+# Gmail's plain-text stand-in for a photo pasted into the body of an email.
+INLINE_RE = re.compile(r"\[image:[^\]]*\]", re.IGNORECASE)
 REPLY_CUT_PATTERNS = [
     re.compile(r"^-{2,}\s*Reply above this line\s*-{2,}\s*$", re.I | re.M),
     re.compile(r"^On [^\n]*(\n[^\n]*)?wrote:\s*$", re.M),          # Gmail / Apple Mail
@@ -47,6 +49,7 @@ class Draft:
     extra_header: dict = field(default_factory=dict)
     body: str = ""                     # markdown with {{PHOTO_GROUP_n}} placeholders
     photo_groups: list = field(default_factory=list)   # [[(caption, alt), ...], ...]
+    inline_slots: list = field(default_factory=list)   # (group, index) of Gmail [image: ...] slots
     warnings: list[str] = field(default_factory=list)
 
     @property
@@ -155,32 +158,54 @@ def parse_reply(text: str, *, subject: str = "", is_reply_to_digest: bool = Fals
 
     # 3. Links, then photo markers -> placeholders, grouping adjacent markers.
     body = autolink(body)
-    draft.body, draft.photo_groups = _extract_photo_groups(body)
+    draft.body, draft.photo_groups, draft.inline_slots = _extract_photo_groups(body)
     return draft
 
 
 def _extract_photo_groups(body: str):
-    groups, out, current = [], [], None
+    """Replace runs of photo markers with {{PHOTO_GROUP_n}} placeholders.
+
+    Two kinds of marker: your own [photo: caption], and Gmail's [image: name], which
+    Gmail writes where a photo was pasted into the body. Markers on consecutive lines
+    share one polaroid row.
+    """
+    groups, out, current, inline = [], [], None, []
+
+    def slot(caption_alt, is_inline):
+        nonlocal current
+        if current is None:
+            current = []
+            groups.append(current)
+            out.append(f"{{{{PHOTO_GROUP_{len(groups) - 1}}}}}")
+        if is_inline:
+            inline.append((len(groups) - 1, len(current)))
+        current.append(caption_alt)
+
     for line in body.split("\n"):
         stripped = line.strip()
-        markers = list(MARKER_RE.finditer(stripped))
-        only_markers = markers and not MARKER_RE.sub("", stripped).strip()
-        if only_markers:
-            if current is None:
-                current = []
-                groups.append(current)
-                out.append(f"{{{{PHOTO_GROUP_{len(groups) - 1}}}}}")
-            for m in markers:
-                current.append(_caption_alt(m.group(1)))
-        else:
-            if markers:                     # marker mixed into a sentence: split it out
-                raise ComposeError(
-                    f"Put each [photo: ...] marker on its own line. Found one inside: \"{stripped[:60]}\"")
-            if current is not None:
-                out.append("")
+        tokens = sorted(
+            [(m.start(), _caption_alt(m.group(1)), False) for m in MARKER_RE.finditer(stripped)] +
+            [(m.start(), ("", ""), True) for m in INLINE_RE.finditer(stripped)])
+        text = INLINE_RE.sub("", MARKER_RE.sub("", stripped)).strip()
+        if tokens and not text:
+            for _, caption_alt, is_inline in tokens:
+                slot(caption_alt, is_inline)
+            continue
+        if MARKER_RE.search(stripped):      # [photo: ...] mixed into a sentence
+            raise ComposeError(
+                f"Put each [photo: ...] marker on its own line. Found one inside: \"{stripped[:60]}\"")
+        if current is not None:
+            out.append("")
+        current = None
+        if INLINE_RE.search(stripped):      # Gmail put a pasted photo mid-sentence: text, then photo
+            out.append(INLINE_RE.sub("", line).rstrip())
+            for _ in INLINE_RE.finditer(stripped):
+                slot(("", ""), True)
             current = None
-            out.append(line)
-    return "\n".join(out).strip(), groups
+            out.append("")
+            continue
+        out.append(line)
+    return "\n".join(out).strip(), groups, inline
 
 
 def _caption_alt(raw: str | None) -> tuple[str, str]:
@@ -207,7 +232,7 @@ def polaroid_section(photos: list[tuple[str, str, str]]) -> str:
     return '<section class="tiny-photos">\n  <ul>\n' + "\n".join(items) + "\n  </ul>\n</section>"
 
 
-def render_body(draft: Draft, urls: list[str]) -> str:
+def render_body(draft: Draft, urls: list[str], footer: str = "") -> str:
     if len(urls) != draft.photo_count:
         raise ComposeError(f"{draft.photo_count} photo markers but {len(urls)} uploaded photos")
     body, k = draft.body, 0
@@ -216,8 +241,12 @@ def render_body(draft: Draft, urls: list[str]) -> str:
         for caption, alt in group:
             photos.append((urls[k], caption, alt))
             k += 1
-        body = body.replace(f"{{{{PHOTO_GROUP_{n}}}}}", "\n" + polaroid_section(photos) + "\n")
-    return re.sub(r"\n{3,}", "\n\n", body).strip() + "\n"
+        html_block = "\n" + polaroid_section(photos) + "\n" if photos else ""
+        body = body.replace(f"{{{{PHOTO_GROUP_{n}}}}}", html_block)
+    body = re.sub(r"\n{3,}", "\n\n", body).strip()
+    if footer and footer.strip() not in body:
+        body += "\n\n" + footer.strip()
+    return body + "\n"
 
 
 def post_fields(draft: Draft, body: str, published_date: str, publish: bool = True) -> dict:
@@ -237,7 +266,18 @@ def post_fields(draft: Draft, body: str, published_date: str, publish: bool = Tr
 
 
 def match_photos(draft: Draft, n_attachments: int) -> None:
-    """Reconcile markers with attachments. Extra photos go in a final row; too few is an error."""
+    """Reconcile markers with attachments. Extra photos go in a final row; too few is an error.
+
+    Gmail [image: ...] slots count only when they are needed: if your [photo: ...] markers
+    alone match the number of photos, Gmail's slots are dropped (your markers decide the
+    placement and captions). If both kinds together match, both are used, in order.
+    """
+    own = draft.photo_count - len(draft.inline_slots)
+    if draft.inline_slots and own + len(draft.inline_slots) != n_attachments:
+        drop = set(draft.inline_slots)
+        draft.photo_groups = [[ca for i, ca in enumerate(g) if (n, i) not in drop]
+                              for n, g in enumerate(draft.photo_groups)]
+        draft.inline_slots = []
     if n_attachments < draft.photo_count:
         raise ComposeError(
             f"Your reply has {draft.photo_count} [photo] markers but only {n_attachments} photos attached.")

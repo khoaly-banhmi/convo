@@ -37,8 +37,9 @@ FEEDS = {
     ],
 }
 
-# How many items of each kind go into one digest.
+# How many items of each kind go into one digest, and at most how many from one source.
 ITEMS_PER_SECTION = {"ted": 2, "science": 3, "bear": 2, "carnival": 1}
+MAX_PER_SOURCE = 2
 
 # Science items are ranked by how many of these words appear in title + summary.
 # Taken from your stated interests (sustainability, circular economy, renewable
@@ -50,6 +51,3 @@ KEYWORDS = [
     "chemical", "chemistry", "catalys", "material", "water", "food", "coffee",
     "engineer", "physics", "fluid", "vietnam", "texas",
 ]
-
-# A carnival call older than this many days is skipped (the month is over).
-CARNIVAL_MAX_AGE_DAYS = 35

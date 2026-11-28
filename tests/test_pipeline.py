@@ -244,22 +244,78 @@ def test_full_reply_becomes_post(monkeypatch):
 
 # --- digest ------------------------------------------------------------------------------
 
-def test_digest_build_offline(monkeypatch):
-    from datetime import datetime, timezone
-    fake = {
-        "ted": [{"source": "TED Talks Daily", "title": "Why intuition is the heart of music",
-                 "link": "http://go.ted.com/x", "summary": "s", "published": datetime.now(timezone.utc)}],
-        "science": [
-            {"source": "Grist", "title": "Celebrity gossip", "link": "g1", "summary": "", "published": None},
-            {"source": "Grist", "title": "Recycling plastic into fuel", "link": "g2",
-             "summary": "circular carbon", "published": None}],
-        "bear": [], "carnival": [],
-    }
-    monkeypatch.setattr(digest, "fetch", lambda name, url: next(
-        v for k, v in fake.items() if any(u == url for _, u in digest.FEEDS[k])))
-    now = datetime.now(timezone.utc)
-    sci = digest.choose("science", seen=set(), now=now)
-    assert sci[0]["title"] == "Recycling plastic into fuel"      # keyword ranking
-    assert digest.choose("science", seen={"g2"}, now=now)[0]["link"] == "g1"
-    text, html = digest.build("2026-11-25", "AI", "Prompt?", {"ted": fake["ted"], "science": sci})
-    assert "Reply above this line" in text and "#AI" in text and "<h3>" in html
+from datetime import datetime, timezone
+
+NOW = datetime(2026, 11, 29, 7, 5, tzinfo=timezone.utc)
+
+
+def item(source, title, link, summary="", order=0, published=None):
+    return {"source": source, "title": title, "link": link, "summary": summary,
+            "published": published, "order": order}
+
+
+FAKE = {
+    "ted": [item("TED Talks Daily", "Want to be happy? Be grateful | David Steindl-Rast", "https://audiocollective.ted.com/", published=NOW),
+            item("TED Talks Daily", "How to weave a cultural legacy | Cohen Bradley (re-release)", "https://audiocollective.ted.com/", published=NOW)],
+    "science": [item("Grist", "Food prices and sustainability", "g1", "sustainable food"),
+                item("Grist", "Recycling plastic into fuel", "g2", "circular carbon"),
+                item("Grist", "Carbon capture in Texas", "g3", "co2 capture"),
+                item("Quanta Magazine", "Dark matter hunt", "q1", "")],
+    "bear": [item("Bear Discover", "AI needs a coffee", "b1")],
+    "carnival": [item("IndieWeb Carnival", "", "c1", "This month's prompt is Where you at? Hosted by someone.", order=0)],
+}
+
+
+@pytest.fixture
+def fake_feeds(monkeypatch):
+    def fetch(name, url):
+        kind = next(k for k, feeds in digest.FEEDS.items() if any(u == url for _, u in feeds))
+        return [dict(i) for i in FAKE[kind] if i["source"] == name or kind != "science" or
+                (name, i["source"]) in {("Grist", "Grist"), ("Quanta Magazine", "Quanta Magazine")}]
+    monkeypatch.setattr(digest, "fetch", fetch)
+    monkeypatch.setenv("BOT_EMAIL", "bot@example.com")
+
+
+def test_science_caps_two_per_source(fake_feeds):
+    picks = digest.choose("science", seen=set())
+    assert [p["source"] for p in picks].count("Grist") == 2
+    assert any(p["source"] == "Quanta Magazine" for p in picks)
+
+
+def test_ted_links_are_unique_and_survive_dedup(fake_feeds):
+    first = digest.choose("ted", seen=set())
+    assert len({p["link"] for p in first}) == 2
+    assert all(p["link"].startswith("https://www.ted.com/search?q=") for p in first)
+    assert "re-release" not in first[1]["link"]
+    seen = {first[0]["link"]}
+    assert [p["link"] for p in digest.choose("ted", seen)] == [first[1]["link"]]
+
+
+def test_carnival_title_from_text_and_shown_once(fake_feeds):
+    c = digest.choose("carnival", seen=set())
+    assert c[0]["title"].startswith("This month's prompt is Where you at?")
+    assert digest.choose("carnival", seen={"c1"}) == []
+
+
+def test_rotation_two_sections_per_day(fake_feeds):
+    kinds = []
+    for d in range(3):
+        from datetime import timedelta
+        now = NOW + timedelta(days=d)
+        *_, sections = digest.build(now, {"seen_links": ["c1"]})
+        kinds.append(tuple(k for k, v in sections.items() if v))
+    assert sorted(kinds) == sorted(digest.ROTATION) and all(len(k) == 2 for k in kinds)
+
+
+def test_split_prompt():
+    assert digest.split_prompt("One? Two three.") == ("One?", "Two three.")
+    assert digest.split_prompt("Only one sentence?") == ("Only one sentence?", "")
+
+
+def test_email_html_brand_button_and_no_tracking(fake_feeds):
+    _, subject, text, html, _ = digest.build(NOW, {"seen_links": []})
+    assert "KhoaLy.Convo" in html and "Khoa Ly<" not in html
+    assert "mailto:bot@example.com?subject=Re%3A%20Daily%20prompt" in html
+    assert "emltrk" not in html and "MillerKnoll" not in html and "pardot" not in html
+    assert "Reply above this line" in text
+    assert publish.SUBJECT_TAG_RE.search("Re: " + subject)      # the button's subject still tags the post

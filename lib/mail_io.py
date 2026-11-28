@@ -29,7 +29,7 @@ def send_mail(subject: str, text: str, html: str | None = None, *,
               msg_id: str | None = None, in_reply_to: str | None = None) -> str:
     bot, password, me = env("BOT_EMAIL"), env("BOT_APP_PASSWORD"), env("MY_EMAIL")
     msg = EmailMessage()
-    msg["From"] = f"Blog Bot <{bot}>"
+    msg["From"] = f"KhoaLy.Convo <{bot}>"
     msg["To"] = me
     msg["Subject"] = subject
     msg["Message-ID"] = msg_id or make_msgid(domain="khoa-blog-bot")

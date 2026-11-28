@@ -80,7 +80,7 @@ def main():
             ok, why = sender_is_trusted(msg, my_email)
             inbox.mark_seen(uid)           # claim it first so a crash never double-posts
             if not ok:
-                print(f"[skip] '{subject}': {why}")
+                print("[skip] a message failed the sender check")   # no details: logs are public
                 continue
             try:
                 if bear is None:
@@ -89,7 +89,7 @@ def main():
                 report = handle(msg, bear)
                 inbox.mark_seen(uid, flagged=True)
                 send_mail(f"Posted: {subject}", report, in_reply_to=msg.get("Message-ID"))
-                print(report.splitlines()[0])
+                print("[ok] one reply processed")
             except Exception as e:  # always tell Khoa; never fail silently
                 known = isinstance(e, (ComposeError, BearError))
                 problem = str(e) if known else f"Unexpected {type(e).__name__}: {e}"
@@ -97,7 +97,7 @@ def main():
                           f"Nothing was published.\n\nProblem: {problem}\n\n"
                           "Fix it and send the reply again.",
                           in_reply_to=msg.get("Message-ID"))
-                print(f"[error] '{subject}': {e}", file=sys.stderr)
+                print(f"[error] {type(e).__name__} (details emailed)", file=sys.stderr)
     finally:
         inbox.close()
 

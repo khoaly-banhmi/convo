@@ -7,6 +7,7 @@ Reply format:
     title: My post title          <- required (or use the email subject on a new email)
     tags: AI, whatever            <- optional; overrides the digest's tag
     link: custom-slug             <- optional
+    discoverable: false           <- optional; keeps this post off Bear's Discover feed
 
     Your text, in your own words.
 
@@ -23,7 +24,7 @@ import re
 import unicodedata
 from dataclasses import dataclass, field
 
-HEADER_KEYS = {"title", "tags", "link", "meta_description", "lang"}   # Bear API field names
+HEADER_KEYS = {"title", "tags", "link", "meta_description", "lang", "discoverable"}   # Bear API field names
 MARKER_RE = re.compile(r"\[photo(?::\s*([^\]]*))?\]", re.IGNORECASE)
 # Gmail's plain-text stand-in for a photo pasted into the body of an email.
 INLINE_RE = re.compile(r"\[image:[^\]]*\]", re.IGNORECASE)
@@ -46,6 +47,7 @@ class Draft:
     title: str = ""
     tags: list[str] = field(default_factory=list)
     link: str = ""
+    discoverable: bool = True          # listed on Bear's Discover feed unless "discoverable: false"
     extra_header: dict = field(default_factory=dict)
     body: str = ""                     # markdown with {{PHOTO_GROUP_n}} placeholders
     photo_groups: list = field(default_factory=list)   # [[(caption, alt), ...], ...]
@@ -139,6 +141,8 @@ def parse_reply(text: str, *, subject: str = "", is_reply_to_digest: bool = Fals
             draft.tags = [t.strip().lstrip("#") for t in value.split(",") if t.strip()]
         elif key == "link":
             draft.link = slugify(value)
+        elif key == "discoverable":
+            draft.discoverable = value.strip().lower() not in ("false", "no", "off", "0")
         else:
             draft.extra_header[key] = value
         i += 1
@@ -258,6 +262,7 @@ def post_fields(draft: Draft, body: str, published_date: str, publish: bool = Tr
         "publish": publish,
         "published_date": published_date,
         "tags": draft.tags,
+        "discoverable": draft.discoverable,
     }
     for key, value in draft.extra_header.items():   # meta_description, lang
         if value:

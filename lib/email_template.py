@@ -149,21 +149,30 @@ Photos on consecutive lines share one polaroid row.
 A blank line starts a new row.</pre>"""
     blocks.append(module(howto, top_rule=False, pad="28px 0 28px 0", cls="module howto", bg=PAGE))
 
+    blocks.append(footer_block("One prompt every morning at 7.", site_url))
+    preheader = f"{headline} {subline}".strip()
+    return page(title=f"Daily prompt, {date_label}", date_label=date_label, preheader=preheader, blocks=blocks)
+
+
+def footer_block(line: str, site_url: str = "https://khoaly.xyz") -> str:
     footer = f"""
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>
   <td align="left" valign="top"><p class="b3" style="font-family:{FONT}; font-size:12px; font-weight:700; color:{INK};">{BRAND}</p>
-    <p class="b3" style="font-family:{FONT}; font-size:12px; color:{INK};">One prompt every morning at 7.</p></td>
+    <p class="b3" style="font-family:{FONT}; font-size:12px; color:{INK};">{esc(line)}</p></td>
   <td align="right" valign="top"><a href="{esc(site_url)}" target="_blank" style="font-family:{FONT}; font-size:12px; color:{INK};">Visit khoaly.xyz</a></td>
 </tr></table>"""
-    blocks.append(module(footer, pad="20px 0 30px 0"))
+    return module(footer, pad="20px 0 30px 0")
 
-    preheader = esc(f"{headline} {subline}".strip())
+
+def page(*, title: str, date_label: str, preheader: str, blocks: list[str]) -> str:
+    """The shared frame: wordmark and date header, content blocks, light/dark/mobile styles."""
+    preheader = esc(preheader)
     return f"""<!DOCTYPE html>
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark"><meta name="supported-color-schemes" content="light dark">
 <meta name="format-detection" content="telephone=no, date=no, address=no, email=no">
-<title>Daily prompt, {esc(date_label)}</title>{STYLE}
+<title>{esc(title)}</title>{STYLE}
 </head>
 <body id="body" style="margin:0; padding:0; background-color:{PAGE};" bgcolor="{PAGE}">
 <div style="display:none; max-height:0; overflow:hidden;">{preheader}&#8204;&nbsp;&#8204;&nbsp;&#8204;&nbsp;&#8204;&nbsp;&#8204;&nbsp;&#8204;&nbsp;</div>
@@ -182,3 +191,74 @@ A blank line starts a new row.</pre>"""
   </td></tr>
 </table>
 </body></html>"""
+
+
+# --- Confirmation emails ------------------------------------------------------------
+
+def _h1(text: str) -> str:
+    return (f'<h1 style="font-family:{FONT}; font-size:48px; line-height:98%; font-weight:700; '
+            f'letter-spacing:-2px; color:{INK}; margin:0 0 20px 0;">{esc(text)}</h1>')
+
+
+def _b1(text: str, pad: str = "28px") -> str:
+    return (f'<p class="b1" style="font-family:{FONT}; font-size:18px; line-height:124%; color:{INK}; '
+            f'padding-bottom:{pad} !important;">{text}</p>')
+
+
+def _secondary(label: str, href: str) -> str:
+    return (f'<p style="padding-top:16px !important;"><a class="secondary-cta-link" href="{esc(href)}" target="_blank" '
+            f'style="font-family:{FONT}; font-size:14px; font-weight:700; color:{INK}; text-decoration:none;">'
+            f'{esc(label)} &rarr;</a></p>')
+
+
+def _rows(rows: list[tuple[str, str]]) -> str:
+    cells = "".join(
+        f'<tr><td valign="top" style="padding:0 16px 10px 0; width:110px;"><p class="b3" style="font-family:{FONT}; '
+        f'font-size:12px; font-weight:700; color:{MUTED};">{esc(k)}</p></td>'
+        f'<td valign="top" style="padding:0 0 10px 0;"><p class="b2" style="font-family:{FONT}; font-size:16px; '
+        f'line-height:130%; color:{INK};">{esc(v)}</p></td></tr>' for k, v in rows)
+    return f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">{cells}</table>'
+
+
+def _bullets(items: list[str]) -> str:
+    return "".join(f'<p class="b2" style="font-family:{FONT}; font-size:16px; line-height:130%; color:{INK}; '
+                   f'padding-bottom:8px !important;">&bull;&nbsp; {esc(i)}</p>' for i in items)
+
+
+def render_published(*, date_label: str, title: str, url: str, edit_url: str, tags: list[str],
+                     photos: int, discoverable: bool, published_at: str, warnings: list[str],
+                     draft: bool = False) -> str:
+    status = "Saved as draft (test mode)" if draft else "Published"
+    tag_line = "  ·  " + " ".join(f"#{t}" for t in tags) if tags else ""
+    lead = ("Your reply is saved as a Bear draft. Open it to check, then publish from Bear."
+            if draft else f'Your reply is live on <a href="{esc(url)}" target="_blank" style="color:{INK};">'
+                          f'{esc(url.replace("https://", "").rstrip("/"))}</a>.')
+    hero = (eyebrow(status + tag_line) + _h1(title) + _b1(lead)
+            + button("View post" if not draft else "Open draft", url) + _secondary("Edit in Bear", edit_url))
+    blocks = [module(hero, top_rule=False, pad="40px 0 48px 0")]
+    details = _rows([
+        ("Tags", ", ".join(tags) or "None"),
+        ("Photos", str(photos)),
+        ("Discover feed", "Listed" if discoverable else "Not listed"),
+        ("Published" if not draft else "Saved", published_at),
+    ])
+    blocks.append(module(eyebrow("Details") + details))
+    if warnings:
+        blocks.append(module(eyebrow("Worth a look") + _bullets(warnings)))
+    blocks.append(footer_block("Sent when a reply becomes a post."))
+    return page(title=f"{status}: {title}", date_label=date_label,
+                preheader=f"{status}: {title}", blocks=blocks)
+
+
+def render_not_posted(*, date_label: str, reply_subject: str, problem: str) -> str:
+    hero = (eyebrow("Not published") + _h1("Your post didn't go out")
+            + _b1("Nothing was published. Fix the problem below and send your reply again.", pad="0"))
+    blocks = [module(hero, top_rule=False, pad="40px 0 40px 0")]
+    blocks.append(module(eyebrow("Problem") + _b1(esc(problem), pad="20px")
+                         + _rows([("Your reply", reply_subject or "(no subject)")])))
+    blocks.append(module(eyebrow("Reminder") + f"<pre>title: Your post title\ntags: a, b\n\n"
+                         f"Your post...\n\n[photo: Caption]</pre>", top_rule=False,
+                         pad="28px 0 28px 0", cls="module howto", bg=PAGE))
+    blocks.append(footer_block("Sent when a reply could not be published."))
+    return page(title="Not published", date_label=date_label,
+                preheader=f"Not published: {problem}", blocks=blocks)

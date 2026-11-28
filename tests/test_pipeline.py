@@ -132,7 +132,7 @@ def test_post_fields_for_bear_api():
     f = compose.post_fields(d, "body\n", "2026-11-25T08:00:00-06:00", publish=True)
     assert f == {"title": "T", "content": "body\n", "slug": "t", "publish": True,
                  "published_date": "2026-11-25T08:00:00-06:00", "tags": ["a", "b"],
-                 "meta_description": "Short summary"}
+                 "discoverable": True, "meta_description": "Short summary"}
 
 def test_format_flowed_is_joined():
     assert compose.decode_flowed("one long \nline\n\nnext") == "one long line\n\nnext"
@@ -224,7 +224,7 @@ def fake_api(monkeypatch):
 
 def test_full_reply_becomes_post(fake_api):
     photos = [(f"IMG_{i}.jpg", jpeg_with_gps()) for i in range(3)]
-    report = publish.handle(make_reply(QUOTED, photos), bear_mod.Bear("good-key"))
+    report, html = publish.handle(make_reply(QUOTED, photos), bear_mod.Bear("good-key"))
 
     post = FakeBearAPI.posts[-1]
     assert post["publish"] is True and post["title"] == "Why coffee grounds clump"
@@ -505,8 +505,36 @@ def test_gmail_style_email_with_pasted_photo(fake_api):
     m.get_payload()[1].add_related(jpeg_with_gps(), maintype="image", subtype="jpeg",
                                    cid="<ii_1>", filename="image.png", disposition="inline")
     msg = message_from_bytes(m.as_bytes(), policy=default_policy)
-    report = publish.handle(msg, bear_mod.Bear("good-key"))
+    report, _ = publish.handle(msg, bear_mod.Bear("good-key"))
     body = FakeBearAPI.posts[-1]["content"]
     assert "[image:" not in body and body.count("<li>") == 1
     assert body.index("downtown") < body.index("tiny-photos") < body.index("The end")
-    assert FakeBearAPI.posts[-1]["tags"] == ["photography"] and "Warnings" in report  # no caption warning
+    assert FakeBearAPI.posts[-1]["tags"] == ["photography"] and "Worth a look" in report  # no caption warning
+
+
+
+# --- discoverable and styled confirmation emails -----------------------------------
+
+def test_discoverable_default_true_and_opt_out():
+    assert compose.parse_reply("title: T\n\nb").discoverable is True
+    assert compose.parse_reply("title: T\ndiscoverable: false\n\nb").discoverable is False
+    assert compose.parse_reply("title: T\ndiscoverable: no\n\nb").discoverable is False
+    d = compose.parse_reply("title: T\ndiscoverable: false\n\nbody")
+    assert "discoverable" not in d.body
+    assert compose.post_fields(d, "b", "2026-11-28T15:00:00-06:00")["discoverable"] is False
+
+
+def test_published_email_is_styled_with_links(fake_api):
+    text, html = publish.handle(make_reply("title: Weekend walk\n\nbody"), bear_mod.Bear("good-key"))
+    assert FakeBearAPI.posts[-1]["discoverable"] is True
+    assert "KhoaLy.Convo" in html and "Weekend walk" in html and "View post" in html
+    assert "https://khoaly.xyz/weekend-walk/" in html
+    assert "/khoa/dashboard/posts/abc/" in html and "Edit in Bear" in html
+    assert "Listed" in html and "Discover feed: listed" in text
+    assert "button-label" in html                      # same Gmail-safe button as the digest
+
+
+def test_not_posted_email_is_styled():
+    text, html = publish.not_posted_email("Re: Daily prompt", "No title. Add a first line like:  title: X")
+    assert "Not published" in html and "No title." in html and "Re: Daily prompt" in html
+    assert text.startswith("Nothing was published.")

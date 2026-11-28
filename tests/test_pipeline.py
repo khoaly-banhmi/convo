@@ -319,3 +319,13 @@ def test_email_html_brand_button_and_no_tracking(fake_feeds):
     assert "emltrk" not in html and "MillerKnoll" not in html and "pardot" not in html
     assert "Reply above this line" in text
     assert publish.SUBJECT_TAG_RE.search("Re: " + subject)      # the button's subject still tags the post
+
+
+def test_button_text_stays_light_in_gmail():
+    """Gmail showed dark text on the black button; the label must carry its own color."""
+    from lib import email_template as t
+    html = t.render(date_label="d", tag="AI", headline="H?", subline="", sections={},
+                    bot_email="b@example.com", subject="Daily prompt, x: #AI")
+    assert f'<span class="button-label" style="color:{t.PAPER};' in html
+    assert "u + #body a" not in html and "#MessageViewBody a" not in html
+    assert f"a {{ color:{t.INK} !important" not in html

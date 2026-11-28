@@ -18,7 +18,7 @@ STYLE = f"""
   table, td {{ mso-table-lspace:0pt; mso-table-rspace:0pt; border-collapse:collapse !important; }}
   img {{ border:0; height:auto; line-height:100%; outline:none; text-decoration:none; -ms-interpolation-mode:bicubic; }}
   body {{ height:100% !important; margin:0 !important; padding:0 !important; width:100% !important; background-color:{PAGE} !important; -webkit-font-smoothing:antialiased !important; }}
-  a[x-apple-data-detectors], #MessageViewBody a, u + #body a {{ color:inherit !important; font-size:inherit !important; font-family:inherit !important; font-weight:inherit !important; line-height:inherit !important; }}
+  a[x-apple-data-detectors] {{ color:inherit !important; font-size:inherit !important; font-family:inherit !important; font-weight:inherit !important; line-height:inherit !important; }}
   h1 {{ font-family:{FONT}; font-size:48px; line-height:98%; font-weight:700; letter-spacing:-2px; color:{INK}; margin:0; mso-line-height-alt:50px; }}
   h3 {{ font-family:{FONT}; font-size:28px; line-height:98%; font-weight:700; letter-spacing:-1px; color:{INK}; margin:0; }}
   h4 {{ font-family:{FONT}; font-size:22px; line-height:110%; font-weight:700; letter-spacing:-0.5px; color:{INK}; margin:0; }}
@@ -27,10 +27,14 @@ STYLE = f"""
   .b2 {{ font-size:16px; line-height:130%; }}
   .eyebrow {{ font-size:13px; line-height:122%; font-weight:700; letter-spacing:0.08em; text-transform:uppercase; }}
   .b3 {{ font-size:12px; line-height:122%; }}
-  a {{ color:{INK} !important; text-decoration:underline; }}
+  /* No global "a {{ color ... !important }}": in Gmail it overrode the button's white text. */
+  a {{ color:{INK}; text-decoration:underline; }}
   a.title-link {{ text-decoration:none !important; }}
-  a.button-text, a.button-text:visited {{ color:{PAPER} !important; text-decoration:none !important; }}
-  a.secondary-cta-link, a.secondary-cta-link:visited {{ color:{INK} !important; text-decoration:none !important; }}
+  /* Pseudo-classes get their own rules: some clients drop a whole rule they can't parse. */
+  a.button-text {{ color:{PAPER} !important; text-decoration:none !important; }}
+  a.button-text:visited {{ color:{PAPER} !important; }}
+  a.secondary-cta-link {{ color:{INK} !important; text-decoration:none !important; }}
+  a.secondary-cta-link:visited {{ color:{INK} !important; }}
   .button:hover {{ background-color:{MUTED} !important; }}
   pre {{ font-family:Menlo, Consolas, monospace; font-size:13px; line-height:150%; white-space:pre-wrap; margin:0; color:{INK}; }}
   :root {{ color-scheme:light dark; supported-color-schemes:light dark; }}
@@ -39,9 +43,9 @@ STYLE = f"""
     .module, .content, .main-body-wrap {{ background-color:{INK} !important; }}
     .howto {{ background-color:#2B2B2B !important; }}
     h1, h3, h4, p, td, pre {{ color:{PAPER} !important; }}
-    a, a.secondary-cta-link, a.secondary-cta-link:visited {{ color:{PAPER} !important; }}
+    a, a.secondary-cta-link {{ color:{PAPER} !important; }}
     .button {{ background-color:{PAPER} !important; }}
-    a.button-text, a.button-text:visited {{ color:{INK} !important; }}
+    a.button-text, .button-label {{ color:{INK} !important; }}
     .rule {{ border-color:#444444 !important; }}
   }}
   @media screen and (max-width:599px) {{
@@ -84,7 +88,7 @@ def button(label: str, href: str) -> str:
     return f"""
 <table role="presentation" cellpadding="0" cellspacing="0" border="0" class="button-wrap" style="background-color:{INK};">
   <tr><td align="center" class="button" style="padding:18px 28px; background-color:{INK};">
-    <a class="button-text" href="{esc(href)}" style="font-family:{FONT}; font-size:16px; font-weight:600; line-height:100%; color:{PAPER}; text-decoration:none; display:inline-block;" target="_blank">{esc(label)}</a>
+    <a class="button-text" href="{esc(href)}" style="font-family:{FONT}; font-size:16px; font-weight:600; line-height:100%; color:{PAPER}; text-decoration:none; display:inline-block;" target="_blank"><span class="button-label" style="color:{PAPER}; text-decoration:none;">{esc(label)}</span></a>
   </td></tr>
 </table>"""
 

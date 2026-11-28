@@ -1,0 +1,28 @@
+name: Diagnose Bear login (temporary)
+on:
+  push:
+    branches: [diag-bear-login]
+permissions:
+  contents: read
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: pip install requests
+      - shell: python
+        run: |
+          import re, requests
+          for ua in ["khoa-blog-bot/1.0 (+https://khoaly.xyz)",
+                     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"]:
+              r = requests.get("https://bearblog.dev/accounts/login/", headers={"User-Agent": ua}, timeout=30)
+              h = {k: r.headers.get(k) for k in ["server", "cf-mitigated", "cf-ray", "content-type", "location"]}
+              title = re.search(r"<title>(.*?)</title>", r.text, re.S)
+              print("UA:", ua[:30])
+              print("  status:", r.status_code, "final url:", r.url)
+              print("  headers:", h)
+              print("  title:", title.group(1).strip()[:80] if title else None)
+              print("  has csrf input:", 'name="csrfmiddlewaretoken"' in r.text,
+                    "| csrftoken cookie:", "csrftoken" in r.cookies)
+              m = re.search(r'<input[^>]*csrfmiddlewaretoken[^>]*>', r.text)
+              print("  csrf input shape:", re.sub(r'value="[^"]+"', 'value="…"', m.group(0)) if m else None)

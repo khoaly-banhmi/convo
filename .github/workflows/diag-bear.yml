@@ -1,0 +1,20 @@
+name: Diagnose Bear API (temporary)
+on:
+  push:
+    branches: [diag-bear-api]
+permissions:
+  contents: read
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: pip install requests
+      - shell: python
+        run: |
+          import requests
+          for path in ["post/", "media/"]:
+              r = requests.get(f"https://bearblog.dev/khoa/api/v1/{path}",
+                               headers={"User-Agent": "khoa-blog-bot/1.0 (+https://khoaly.xyz)"}, timeout=30)
+              print(path, "status:", r.status_code, "| cf-mitigated:", r.headers.get("cf-mitigated"),
+                    "| content-type:", r.headers.get("content-type"), "| body:", r.text[:120].replace("\n", " "))

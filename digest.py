@@ -1,31 +1,47 @@
-"""Send the daily digest: one writing prompt + things to read, listen to, and watch.
+"""Send the daily digest: one writing prompt + a rotating pair of sections.
+
+Rotation (keeps each email short):
+  day 1: Listen (TED) + Read (science)
+  day 2: Read (science) + Bear community
+  day 3: Bear community + Listen (TED)
+The IndieWeb Carnival section is added only on the day a new monthly theme
+first appears, so you see each theme once.
 
 Runs on a schedule; sends at most once per local day, on the first run at or
-after DIGEST_HOUR. Run with --force to send now (for testing).
+after DIGEST_HOUR. Run with --force to send now, --preview FILE to write the
+HTML to a file without sending.
 """
 import html
 import re
 import secrets
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
+from urllib.parse import quote_plus
 from zoneinfo import ZoneInfo
 
 import feedparser
 import requests
 
-from config import (CARNIVAL_MAX_AGE_DAYS, DIGEST_HOUR, FEEDS, ITEMS_PER_SECTION,
-                    KEYWORDS, TIMEZONE)
+from config import DIGEST_HOUR, FEEDS, ITEMS_PER_SECTION, KEYWORDS, MAX_PER_SOURCE, TIMEZONE
+from lib import email_template
 from lib import state as st
-from lib.mail_io import send_mail
+from lib.mail_io import env, send_mail
 from prompts import pick_prompt
 
 UA = "khoa-blog-bot/1.0 (+https://khoaly.xyz)"
-SECTION_TITLES = {
-    "ted": "Listen: TED Talks Daily",
-    "science": "Read: science and sustainability",
-    "bear": "Read: from the Bear community",
-    "carnival": "This month's IndieWeb Carnival",
-}
+ROTATION = [("ted", "science"), ("science", "bear"), ("bear", "ted")]
+
+
+def clean(text: str) -> str:
+    text = re.sub(r"<[^>]+>", " ", text or "")
+    return re.sub(r"\s+", " ", html.unescape(text)).strip()
+
+
+def shorten(text: str, limit: int = 200) -> str:
+    if len(text) <= limit:
+        return text
+    cut = text[:limit].rsplit(" ", 1)[0].rstrip(",;:")
+    return cut + "..."
 
 
 def fetch(name: str, url: str) -> list[dict]:
@@ -34,18 +50,19 @@ def fetch(name: str, url: str) -> list[dict]:
         r.raise_for_status()
         feed = feedparser.parse(r.content)      # tolerant of malformed XML (Bear Discover)
     except Exception as e:  # one broken feed must not stop the digest
-        print(f"[warn] {name}: {e}", file=sys.stderr)
+        print(f"[warn] {name}: {type(e).__name__}", file=sys.stderr)
         return []
     items = []
-    for e in feed.entries:
+    for order, e in enumerate(feed.entries):
         published = e.get("published_parsed") or e.get("updated_parsed")
-        summary = re.sub(r"<[^>]+>", " ", e.get("summary", ""))
+        content = e.get("content", [{}])[0].get("value", "") if e.get("content") else ""
         items.append({
             "source": name,
-            "title": html.unescape(e.get("title", "(untitled)")).strip(),
+            "title": clean(e.get("title", "")),
             "link": e.get("link", ""),
-            "summary": re.sub(r"\s+", " ", html.unescape(summary)).strip(),
+            "summary": clean(e.get("summary", "") or content),
             "published": datetime(*published[:6], tzinfo=timezone.utc) if published else None,
+            "order": order,
         })
     return items
 
@@ -55,74 +72,116 @@ def score(item: dict) -> int:
     return sum(1 for k in KEYWORDS if k in text)
 
 
-def choose(kind: str, seen: set[str], now: datetime) -> list[dict]:
-    items = [i for name, url in FEEDS[kind] for i in fetch(name, url)]
+def fix_up(kind: str, item: dict) -> dict:
+    """Source-specific repairs for feeds with missing or unhelpful fields."""
+    if kind == "ted":
+        # The TED Talks Daily feed links every episode to TED's general audio page,
+        # so link to a search for the talk instead.
+        talk = item["title"].split("|")[0].replace("(re-release)", "").strip()
+        item["link"] = "https://www.ted.com/search?q=" + quote_plus(talk)
+        if item["published"]:
+            item["source"] = f"TED Talks Daily  ·  {item['published']:%a %d %b}"
+    if kind == "carnival":
+        # Carnival posts have no titles and share one date; use the post text instead.
+        item["source"] = "IndieWeb Carnival"
+        if not item["title"]:
+            first = re.split(r"(?<=[.!?])\s", item["summary"], maxsplit=1)[0]
+            item["title"] = shorten(first, 90) or "This month's prompt"
+    return item
+
+
+def choose(kind: str, seen: set[str]) -> list[dict]:
+    # Repair links first: dedup must use the final link (TED's raw links are all identical).
+    items = [fix_up(kind, i) for name, url in FEEDS[kind] for i in fetch(name, url)]
     items = [i for i in items if i["link"] and i["link"] not in seen]
+    if kind == "carnival":
+        items.sort(key=lambda i: i["order"])     # dates are unreliable; feed order is newest first
+        return [dict(i, summary=shorten(i["summary"])) for i in items[:1]]
     oldest = datetime.min.replace(tzinfo=timezone.utc)
     items.sort(key=lambda i: i["published"] or oldest, reverse=True)
     if kind == "science":
         items.sort(key=score, reverse=True)      # stable: keyword hits first, then newest
-    if kind == "carnival":
-        cutoff = now - timedelta(days=CARNIVAL_MAX_AGE_DAYS)
-        items = [i for i in items if i["published"] and i["published"] >= cutoff]
-    return items[:ITEMS_PER_SECTION[kind]]
-
-
-def build(today, tag, prompt, sections):
-    text = [f"Good morning, Khoa.", "", f"TODAY'S PROMPT  #{tag}", prompt, ""]
-    body = [f"<p>Good morning, Khoa.</p><h2 style='margin-bottom:4px'>Today's prompt "
-            f"<span style='color:#888;font-weight:normal'>#{html.escape(tag)}</span></h2>"
-            f"<p style='font-size:17px'>{html.escape(prompt)}</p>"]
-    for kind, items in sections.items():
-        if not items:
+    picked, per_source = [], {}
+    for i in items:
+        if per_source.get(i["source"], 0) >= MAX_PER_SOURCE:
             continue
-        text.append(SECTION_TITLES[kind].upper())
-        body.append(f"<h3>{SECTION_TITLES[kind]}</h3><ul>")
-        for i in items:
-            blurb = i["summary"][:220] + ("..." if len(i["summary"]) > 220 else "")
-            text += [f"- {i['title']} ({i['source']})", f"  {i['link']}"]
-            body.append(f"<li><a href='{html.escape(i['link'], quote=True)}'>{html.escape(i['title'])}</a> "
-                        f"<span style='color:#888'>({html.escape(i['source'])})</span>"
-                        f"<br><small>{html.escape(blurb)}</small></li>")
-        text.append("")
-        body.append("</ul>")
-    howto = (
-        "HOW TO REPLY\n"
-        "First line:  title: Your post title\n"
-        f"Optional:    tags: ...   (default for this prompt: {tag})\n"
-        "Then a blank line and your post. Attach photos and mark where each goes with\n"
-        "[photo: caption]  or  [photo: caption | alt text]. Markers on consecutive\n"
-        "lines share one polaroid row. Your reply publishes to khoaly.xyz as written.\n\n"
-        "---- Reply above this line ----")
-    text.append(howto)
-    body.append("<hr><pre style='font-size:12px;color:#666;white-space:pre-wrap'>"
-                + html.escape(howto) + "</pre>")
-    return "\n".join(text), "".join(body)
+        per_source[i["source"]] = per_source.get(i["source"], 0) + 1
+        picked.append(dict(i, summary=shorten(i["summary"])))
+        if len(picked) == ITEMS_PER_SECTION[kind]:
+            break
+    return picked
+
+
+def split_prompt(prompt: str) -> tuple[str, str]:
+    """First sentence becomes the big headline, the rest the line under it."""
+    parts = re.split(r"(?<=[.?!])\s+", prompt.strip(), maxsplit=1)
+    return parts[0], (parts[1] if len(parts) > 1 else "")
+
+
+def plain_text(tag, prompt, sections) -> str:
+    lines = ["KhoaLy.Convo", "", f"TODAY'S PROMPT  #{tag}", prompt, ""]
+    for key, kicker, title, _ in email_template.SECTIONS:
+        for n, i in enumerate(sections.get(key) or []):
+            if n == 0:
+                lines.append(f"{kicker.upper()}: {title}")
+            lines += [f"- {i['title']} ({i['source']})", f"  {i['link']}"]
+        if sections.get(key):
+            lines.append("")
+    lines += [
+        "HOW TO REPLY",
+        "title: Your post title",
+        f"tags: {tag}",
+        "",
+        "Then your post. Attach photos and mark each spot with [photo: caption]",
+        "or [photo: caption | alt text]. Consecutive lines share one polaroid row.",
+        "",
+        "---- Reply above this line ----",
+    ]
+    return "\n".join(lines)
+
+
+def build(now, state, force_all=False):
+    day = now.date().toordinal()
+    tag, prompt = pick_prompt(day)
+    seen = set(state.get("seen_links", []))
+    kinds = ["ted", "science", "bear"] if force_all else list(ROTATION[day % len(ROTATION)])
+    sections = {k: choose(k, seen) for k in kinds}
+    sections["carnival"] = choose("carnival", seen)          # only non-empty when the theme is new
+    headline, subline = split_prompt(prompt)
+    subject = f"Daily prompt, {now:%a %d %b}: #{tag}"
+    html_body = email_template.render(
+        date_label=f"{now:%a %d %b %Y}", tag=tag, headline=headline, subline=subline,
+        sections=sections, bot_email=env("BOT_EMAIL"), subject=subject)
+    return tag, subject, plain_text(tag, prompt, sections), html_body, sections
 
 
 def main():
-    force = "--force" in sys.argv
+    args = sys.argv[1:]
     now = datetime.now(ZoneInfo(TIMEZONE))
     today = now.date().isoformat()
     state = st.load()
-    if not force and (now.hour < DIGEST_HOUR or state.get("last_digest") == today):
+
+    if "--preview" in args:
+        out = args[args.index("--preview") + 1]
+        *_, html_body, _ = build(now, state)
+        open(out, "w").write(html_body)
+        print(f"Preview written to {out}")
+        return
+
+    if "--force" not in args and (now.hour < DIGEST_HOUR or state.get("last_digest") == today):
         print("Not time for a digest; nothing to do.")
         return
 
-    tag, prompt = pick_prompt(now.date().toordinal())
-    seen = set(state.get("seen_links", []))
-    sections = {kind: choose(kind, seen, now) for kind in FEEDS}
-
-    text, body = build(today, tag, prompt, sections)
+    tag, subject, text, html_body, sections = build(now, state)
     # The Message-ID carries the prompt's tag, so a reply can be tagged without any stored state.
     msg_id = f"<digest.{today}.{tag}.{secrets.token_hex(4)}@khoa-blog-bot>"
-    send_mail(f"Daily prompt, {now:%a %d %b}: #{tag}", text, body, msg_id=msg_id)
+    send_mail(subject, text, html_body, msg_id=msg_id)
 
     for items in sections.values():
         state.setdefault("seen_links", []).extend(i["link"] for i in items)
     state["last_digest"] = today
     st.save(state)
-    print(f"Digest sent for {today} (#{tag}).")
+    print("Digest sent.")
 
 
 if __name__ == "__main__":

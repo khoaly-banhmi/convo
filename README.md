@@ -6,12 +6,12 @@ A daily email with a writing prompt and things to read, listen to, and watch. Re
 
 | Job | When | What it does |
 |---|---|---|
-| `digest.py` | 7 AM College Station time, daily | Emails you one prompt (rotating through your tags) plus TED Talks Daily, science and sustainability reads, Bear Discover posts, and the current IndieWeb Carnival theme. Never repeats an item. |
+| `digest.py` | 7 AM College Station time, daily | Emails you one prompt (rotating through your tags) and two rotating sections: TED Talks Daily + science, then science + Bear Discover, then Bear Discover + TED. A new IndieWeb Carnival theme is added the first day it appears. Never repeats an item; at most 2 items per source. |
 | `publish.py` | Every 30 minutes | Reads new mail in the bot inbox. Only accepts mail **from your address that passes Gmail's DMARC/DKIM check**. Turns it into a Bear post, publishes it, and emails you the link. |
 
 ## Writing a post
 
-Reply to the digest:
+Tap **Write today's post** in the digest (it opens a reply with the subject and tags filled in), or just reply:
 
 ```
 title: Why sausage splits lengthwise
@@ -80,9 +80,12 @@ Your words are not edited. The only changes are formatting: quoted text and "Sen
 
 - **Bear Blog has no official API.** The bot sends the same requests as the dashboard editor (taken from Bear's open-source code). If Bear changes its dashboard or adds a captcha to login, posting will stop and you will get a "Not posted" email explaining why. Your post text is in that thread, so nothing is lost.
 - **Don't read new mail in the bot inbox.** The bot processes unread mail; opening a reply there first marks it read and it will be skipped.
+- **Run logs are public** in a public repo. The scripts log only "ok / skipped / error" with no subjects, addresses or post text; details go to your email. GitHub also hides any secret value that appears in a log.
 - **Changing your Google password revokes the app password.** Create a new one and update `BOT_APP_PASSWORD`.
 - **Timing:** GitHub can delay scheduled runs, typically by a few minutes and occasionally longer.
 - **Editing prompts, feeds, keywords:** `prompts.py` and `config.py`. Commit, and the next run uses them.
+- **Digest design:** `lib/email_template.py` (wordmark, colors, sections). To see a change without sending, run `python digest.py --preview preview.html` with `BOT_EMAIL` set, and open the file.
+- **TED links** open a TED search for the talk title, because the TED Talks Daily feed links every episode to the same general page.
 
 ## Tests
 
@@ -91,4 +94,4 @@ pip install -r requirements.txt pytest
 python -m pytest -q
 ```
 
-20 offline tests cover reply parsing, the polaroid HTML, GPS removal, HEIC, sender verification, and a full reply-to-post run against a fake Bear server.
+25 offline tests cover reply parsing, the polaroid HTML, GPS removal, HEIC, sender verification, a full reply-to-post run against a fake Bear server, and the digest's rotation, per-source cap, TED links and branding.

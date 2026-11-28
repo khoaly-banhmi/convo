@@ -434,3 +434,12 @@ def test_reply_to_cloudflare_digest_is_tagged_by_subject():
     """Cloudflare sets its own Message-ID, so replies are tagged from the subject line."""
     m = make_reply("x", subject="Re: Daily prompt, Sun 29 Nov: #vietnam", in_reply_to="<abc@cloudflare.net>")
     assert publish.digest_tags(m) == (True, ["vietnam"])
+
+
+def test_missing_secret_is_a_catchable_error(monkeypatch):
+    """A deleted secret crashed publish.py with SystemExit and no email; it must be an Exception."""
+    from lib import mail_io
+    monkeypatch.delenv("BEAR_API_KEY", raising=False)
+    with pytest.raises(Exception, match="BEAR_API_KEY is not set"):
+        mail_io.env("BEAR_API_KEY")
+    assert issubclass(mail_io.ConfigError, Exception)

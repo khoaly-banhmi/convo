@@ -443,3 +443,70 @@ def test_missing_secret_is_a_catchable_error(monkeypatch):
     with pytest.raises(Exception, match="BEAR_API_KEY is not set"):
         mail_io.env("BEAR_API_KEY")
     assert issubclass(mail_io.ConfigError, Exception)
+
+
+# --- Gmail pasted photos and the post footer ---------------------------------------
+
+def _render(text, n_photos, footer=""):
+    d = compose.parse_reply(text)
+    compose.match_photos(d, n_photos)
+    return d, compose.render_body(d, [f"u{i}" for i in range(1, n_photos + 1)], footer)
+
+
+def test_gmail_pasted_photo_goes_where_it_was_pasted():
+    d, body = _render("title: T\n\nBefore the photo.\n\n[image: image.png]\n\nAfter the photo.", 1)
+    assert "[image:" not in body and not d.warnings[:0]
+    assert body.index("Before") < body.index('src="u1"') < body.index("After")
+    assert body.count("tiny-photos") == 1                     # not added a second time at the end
+
+
+def test_own_markers_win_over_gmail_marks():
+    text = "title: T\n\n[image: image.png]\n[photo: My caption]\n\nText."
+    d, body = _render(text, 1)
+    assert "[image:" not in body and "<span>My caption</span>" in body and body.count("<li>") == 1
+
+
+def test_mixed_markers_fill_in_order():
+    d, body = _render("title: T\n\n[photo: First]\n\nMiddle\n\n[image: image.png]", 2)
+    assert body.index("First") < body.index("Middle") < body.index('src="u2"')
+
+
+def test_gmail_mark_inside_a_sentence():
+    d, body = _render("title: T\n\nLook at this [image: image.png] view.", 1)
+    assert "[image:" not in body and "Look at this" in body and 'src="u1"' in body
+
+
+def test_footer_added_once_with_bear_variable_intact():
+    from config import POST_FOOTER
+    _, body = _render("title: T\n\nBody.", 0, POST_FOOTER)
+    assert body.rstrip().endswith(
+        '<div class="reply-email">\n'
+        '  <a href="mailto:hello@khoaly.xyz?subject=Re:%20{{ post_title }}">Reply to this post</a>\n'
+        '</div>')
+    assert "___" not in body
+    _, again = _render("title: T\n\nBody.\n\n" + POST_FOOTER, 0, POST_FOOTER)
+    assert again.count("reply-email") == 1
+
+
+def test_published_post_gets_footer(fake_api):
+    publish.handle(make_reply("title: T\n\nbody"), bear_mod.Bear("good-key"))
+    assert FakeBearAPI.posts[-1]["content"].rstrip().endswith("</div>")
+    assert "{{ post_title }}" in FakeBearAPI.posts[-1]["content"]
+
+
+def test_gmail_style_email_with_pasted_photo(fake_api):
+    """multipart/related with an inline image, as Gmail sends a photo pasted into the body."""
+    m = EmailMessage()
+    m["From"], m["To"] = f"Khoa <{ME}>", "bot@gmail.com"
+    m["Subject"] = "Re: Daily prompt, Sat 28 Nov: #photography"
+    m["Authentication-Results"] = GOOD_AUTH
+    m.set_content("title: Weekend walk\n\nI walked downtown.\n\n[image: image.png]\n\nThe end.\n")
+    m.add_alternative('<div>I walked downtown.</div><img src="cid:ii_1">', subtype="html")
+    m.get_payload()[1].add_related(jpeg_with_gps(), maintype="image", subtype="jpeg",
+                                   cid="<ii_1>", filename="image.png", disposition="inline")
+    msg = message_from_bytes(m.as_bytes(), policy=default_policy)
+    report = publish.handle(msg, bear_mod.Bear("good-key"))
+    body = FakeBearAPI.posts[-1]["content"]
+    assert "[image:" not in body and body.count("<li>") == 1
+    assert body.index("downtown") < body.index("tiny-photos") < body.index("The end")
+    assert FakeBearAPI.posts[-1]["tags"] == ["photography"] and "Warnings" in report  # no caption warning

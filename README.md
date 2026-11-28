@@ -65,12 +65,28 @@ Your words are not edited. The only changes are formatting: quoted text and "Sen
 | `BOT_EMAIL` | the bot Gmail address |
 | `BOT_APP_PASSWORD` | the 16-character app password |
 | `MY_EMAIL` | the address you will reply from (only this address can publish) |
+| `SENDER_EMAIL` | the address the bot sends from, on your domain: `convo@khoaly.xyz` |
+| `CF_ACCOUNT_ID` | your Cloudflare account ID (section 3 below) |
+| `CF_API_TOKEN` | a Cloudflare API token with **Email Sending: Edit** (section 3 below) |
 | `BEAR_EMAIL` | your Bear Blog login email |
 | `BEAR_PASSWORD` | your Bear Blog password |
 
 3. **Settings → Actions → General → Workflow permissions**: choose "Read and write permissions" (the digest saves `state.json`).
 
-### 3. Test safely
+### 3. Send from khoaly.xyz with Cloudflare Email Service (free)
+
+Gmail did not sign every email the bot sent from GitHub's servers, and Gmail rejects unsigned mail (`550 5.7.30`). Sending through Cloudflare signs every message with khoaly.xyz's own DKIM key. On Cloudflare's free plan, Email Sending can only send to **verified destination addresses** in your account, which is exactly what this bot needs.
+
+1. **Onboard the domain:** Cloudflare dashboard → **Compute → Email Service → Email Sending → Onboard Domain** → `khoaly.xyz` → **Done**. Cloudflare adds the sending records on the `cf-bounce` subdomain. Your existing Email Routing and DMARC records are not changed.
+2. **Verify your inbox as a destination:** **Email Routing → Destination addresses** → add the `MY_EMAIL` address (if it isn't listed) and click the link Cloudflare emails you.
+3. **Create an API token:** **My Profile → API Tokens → Create Token → Create Custom Token** → permission **Account · Email Sending · Edit** → your account → create, and copy the token.
+4. **Find your account ID:** on any domain's Overview page, right column, **Account ID**.
+5. Add `SENDER_EMAIL`, `CF_ACCOUNT_ID` and `CF_API_TOKEN` as GitHub secrets (table above).
+6. *(Optional)* **Email Routing → Routing rules:** forward `convo@khoaly.xyz` to the bot Gmail, in case a mail client ignores Reply-To.
+
+Emails then come from `KhoaLy.Convo <convo@khoaly.xyz>`, with Reply-To set to the bot's Gmail, so your replies still land in the bot inbox. If Cloudflare is not set up, or a send to it fails, the bot falls back to Gmail SMTP.
+
+### 4. Test safely
 1. **Actions → Daily digest → Run workflow**, tick *force*. A digest should arrive within a minute.
 2. Reply with a short test post and one photo.
 3. **Actions → Publish replies → Run workflow**, tick *draft_only*. The post is saved as a **draft** in your Bear dashboard and you get a confirmation email. Check the polaroid, then delete the draft.
@@ -81,6 +97,7 @@ Your words are not edited. The only changes are formatting: quoted text and "Sen
 - **Bear Blog has no official API.** The bot sends the same requests as the dashboard editor (taken from Bear's open-source code). If Bear changes its dashboard or adds a captcha to login, posting will stop and you will get a "Not posted" email explaining why. Your post text is in that thread, so nothing is lost.
 - **Don't read new mail in the bot inbox.** The bot processes unread mail; opening a reply there first marks it read and it will be skipped.
 - **Run logs are public** in a public repo. The scripts log only "ok / skipped / error" with no subjects, addresses or post text; details go to your email. GitHub also hides any secret value that appears in a log.
+- **Cloudflare's daily limit:** new Cloudflare accounts start with a conservative daily sending quota that grows over time. One digest plus a few confirmations a day is well within it.
 - **Changing your Google password revokes the app password.** Create a new one and update `BOT_APP_PASSWORD`.
 - **Timing:** GitHub can delay scheduled runs, typically by a few minutes and occasionally longer.
 - **Editing prompts, feeds, keywords:** `prompts.py` and `config.py`. Commit, and the next run uses them.

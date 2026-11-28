@@ -1,6 +1,14 @@
-"""Gmail IMAP/SMTP helpers and sender verification.
+"""Mail helpers: sending (Cloudflare Email Service, Gmail SMTP fallback),
+reading the bot's Gmail inbox over IMAP, and sender verification.
 
-The bot account needs 2-Step Verification and a Google App Password.
+Sending: when CF_ACCOUNT_ID and CF_API_TOKEN are set, mail goes out through
+Cloudflare Email Service from SENDER_EMAIL (e.g. convo@khoaly.xyz), signed with
+khoaly.xyz's own DKIM key. Replies go to the bot's Gmail inbox via Reply-To.
+Gmail SMTP is used only if Cloudflare is not configured, or as a last resort if
+the Cloudflare request fails. Gmail did not sign every submission from GitHub's
+servers, which caused 550 5.7.30 bounces.
+
+Reading: the bot account needs 2-Step Verification and a Google App Password.
 """
 import email
 import imaplib
@@ -8,11 +16,16 @@ import os
 import re
 import smtplib
 import ssl
+import sys
 from email.message import EmailMessage
 from email.policy import default as default_policy
 from email.utils import formatdate, make_msgid, parseaddr
 
+import requests
+
 IMAP_HOST = "imap.gmail.com"
+CF_SEND_URL = "https://api.cloudflare.com/client/v4/accounts/{account}/email/sending/send"
+SENDER_NAME = "KhoaLy.Convo"
 SMTP_HOST = "smtp.gmail.com"
 
 
@@ -25,20 +38,79 @@ def env(name: str) -> str:
 
 # --- Sending -----------------------------------------------------------------
 
+class SendError(RuntimeError):
+    pass
+
+
 def send_mail(subject: str, text: str, html: str | None = None, *,
               msg_id: str | None = None, in_reply_to: str | None = None) -> str:
+    """Send one email to MY_EMAIL. Returns the Message-ID the sending service reports."""
+    if os.environ.get("CF_ACCOUNT_ID", "").strip() and os.environ.get("CF_API_TOKEN", "").strip():
+        try:
+            return _send_cloudflare(subject, text, html, in_reply_to=in_reply_to)
+        except Exception as e:  # deliver something rather than nothing
+            print(f"[warn] Cloudflare send failed ({type(e).__name__}); falling back to Gmail SMTP",
+                  file=sys.stderr)
+    return _send_gmail(subject, text, html, msg_id=msg_id, in_reply_to=in_reply_to)
+
+
+def _send_cloudflare(subject, text, html, *, in_reply_to=None) -> str:
+    """Cloudflare sets Date, Message-ID and the MIME structure itself, so they are not sent.
+    Only allowlisted headers (In-Reply-To, References) are passed."""
+    sender = env("SENDER_EMAIL")
+    payload = {
+        "to": env("MY_EMAIL"),
+        "from": {"address": sender, "name": SENDER_NAME},
+        "reply_to": env("BOT_EMAIL"),          # replies land in the bot's Gmail inbox
+        "subject": subject,
+        "text": text,
+    }
+    if html:
+        payload["html"] = html
+    if in_reply_to:
+        payload["headers"] = {"In-Reply-To": in_reply_to, "References": in_reply_to}
+
+    url = CF_SEND_URL.format(account=env("CF_ACCOUNT_ID"))
+    headers = {"Authorization": f"Bearer {env('CF_API_TOKEN')}"}
+    r = requests.post(url, json=payload, headers=headers, timeout=30)
+    body = _json(r)
+    if _schema_error(r, body) and isinstance(payload["from"], dict):
+        # The docs only show "from" as a plain address; retry that way if the named form is refused.
+        payload["from"] = sender
+        r = requests.post(url, json=payload, headers=headers, timeout=30)
+        body = _json(r)
+    if r.status_code != 200 or not body.get("success"):
+        codes = [e.get("code") for e in body.get("errors") or []]
+        raise SendError(f"Cloudflare send failed: HTTP {r.status_code}, codes {codes}")
+    result = body.get("result") or {}
+    if result.get("permanent_bounces"):
+        raise SendError("Cloudflare reported a permanent bounce for the recipient")
+    return result.get("message_id", "")
+
+
+def _json(r) -> dict:
+    try:
+        return r.json() or {}
+    except ValueError:
+        return {}
+
+
+def _schema_error(r, body) -> bool:
+    return r.status_code == 400 and any(e.get("code") == 10001 for e in body.get("errors") or [])
+
+
+def _send_gmail(subject, text, html, *, msg_id=None, in_reply_to=None) -> str:
     bot, password, me = env("BOT_EMAIL"), env("BOT_APP_PASSWORD"), env("MY_EMAIL")
     msg = EmailMessage()
-    msg["From"] = f"KhoaLy.Convo <{bot}>"
+    msg["From"] = f"{SENDER_NAME} <{bot}>"
     msg["To"] = me
     msg["Subject"] = subject
     msg["Date"] = formatdate(localtime=True)      # required header; never leave it for servers to add
-    msg["Message-ID"] = msg_id or make_msgid(domain="khoa-blog-bot")
+    msg["Message-ID"] = msg_id or make_msgid(domain="khoaly.xyz")
     if in_reply_to:
         msg["In-Reply-To"] = in_reply_to
         msg["References"] = in_reply_to
-    # Quoted-printable keeps every line 7-bit ASCII and short, so no server along
-    # the way re-encodes the body after Gmail has DKIM-signed it.
+    # Quoted-printable keeps every line 7-bit ASCII and short.
     msg.set_content(text, cte="quoted-printable")
     if html:
         msg.add_alternative(html, subtype="html", cte="quoted-printable")

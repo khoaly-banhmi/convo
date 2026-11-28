@@ -93,10 +93,13 @@ def fix_up(kind: str, item: dict) -> dict:
 def choose(kind: str, seen: set[str]) -> list[dict]:
     # Repair links first: dedup must use the final link (TED's raw links are all identical).
     items = [fix_up(kind, i) for name, url in FEEDS[kind] for i in fetch(name, url)]
-    items = [i for i in items if i["link"] and i["link"] not in seen]
     if kind == "carnival":
-        items.sort(key=lambda i: i["order"])     # dates are unreliable; feed order is newest first
-        return [dict(i, summary=shorten(i["summary"])) for i in items[:1]]
+        # Only the current theme (first in the feed; its dates are unreliable). Once it has
+        # been sent, show nothing, rather than reaching back to an older month's theme.
+        current = sorted(items, key=lambda i: i["order"])[:1]
+        return [dict(i, summary=shorten(i["summary"])) for i in current
+                if i["link"] and i["link"] not in seen]
+    items = [i for i in items if i["link"] and i["link"] not in seen]
     oldest = datetime.min.replace(tzinfo=timezone.utc)
     items.sort(key=lambda i: i["published"] or oldest, reverse=True)
     if kind == "science":
@@ -174,7 +177,8 @@ def main():
 
     tag, subject, text, html_body, sections = build(now, state)
     # The Message-ID carries the prompt's tag, so a reply can be tagged without any stored state.
-    msg_id = f"<digest.{today}.{tag}.{secrets.token_hex(4)}@khoa-blog-bot>"
+    # Right side is a real domain you own (RFC 5322 expects a domain here).
+    msg_id = f"<digest.{today}.{tag}.{secrets.token_hex(4)}@khoaly.xyz>"
     send_mail(subject, text, html_body, msg_id=msg_id)
 
     for items in sections.values():

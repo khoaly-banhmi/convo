@@ -14,7 +14,8 @@ from lib.compose import (ComposeError, decode_flowed, match_photos, parse_reply,
                          render_body, render_header)
 from lib.mail_io import Inbox, env, send_mail, sender_is_trusted
 
-DIGEST_ID_RE = re.compile(r"<digest\.\d{4}-\d{2}-\d{2}\.([^.>]+)\.[0-9a-f]+@khoa-blog-bot>")
+# Accepts the current domain and the one used by digests sent before Nov 29, 2026.
+DIGEST_ID_RE = re.compile(r"<digest\.\d{4}-\d{2}-\d{2}\.([^.>]+)\.[0-9a-f]+@(?:khoaly\.xyz|khoa-blog-bot)>")
 
 
 def plain_text(msg) -> str:

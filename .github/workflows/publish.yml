@@ -1,0 +1,40 @@
+name: Publish replies
+
+on:
+  schedule:
+    # Every 30 minutes, off the top of the hour (GitHub delays :00 runs most).
+    - cron: "7,37 * * * *"
+  workflow_dispatch:
+    inputs:
+      draft_only:
+        description: "Test mode: save replies as Bear drafts instead of publishing"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish        # never two inbox checks at once, so no double posts
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Turn replies into posts
+        env:
+          BOT_EMAIL: ${{ secrets.BOT_EMAIL }}
+          BOT_APP_PASSWORD: ${{ secrets.BOT_APP_PASSWORD }}
+          MY_EMAIL: ${{ secrets.MY_EMAIL }}
+          BEAR_EMAIL: ${{ secrets.BEAR_EMAIL }}
+          BEAR_PASSWORD: ${{ secrets.BEAR_PASSWORD }}
+          DRAFT_ONLY: ${{ inputs.draft_only }}
+        run: python publish.py

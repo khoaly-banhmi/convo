@@ -1,0 +1,8 @@
+# Only needed if you deploy with the Wrangler CLI. The dashboard steps in
+# worker/README.md do the same thing without it.
+name = "convo-digest-trigger"
+main = "index.js"
+compatibility_date = "2026-11-01"
+
+[triggers]
+crons = ["2 12,13 * * *"]   # UTC; the Worker itself picks the one that is 7 AM in College Station
